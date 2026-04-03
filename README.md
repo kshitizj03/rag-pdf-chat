@@ -67,7 +67,7 @@ User Question ──► Gemini Embeddings ──► Cosine Similarity Search ─
 ### Run with Docker
 
 ```bash
-git clone <your-repo-url>
+git clone https://github.com/kshitizj03/rag-pdf-chat
 cd RAG
 
 cp .env.example .env
