@@ -1,4 +1,5 @@
 import httpx
+import psycopg
 
 from app.main import create_app
 
@@ -6,6 +7,18 @@ from app.main import create_app
 async def test_health(client):
     r = await client.get("/api/health")
     assert (r.status_code, r.json()) == (200, {"status": "ok"})
+
+
+# a database that sleeps when idle drops connections while the API stays up
+async def test_health_after_the_database_drops_connections(client, database_url):
+    assert (await client.get("/api/health")).status_code == 200
+    async with await psycopg.AsyncConnection.connect(database_url, autocommit=True) as conn:
+        cursor = await conn.execute(
+            "SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity"
+            " WHERE datname = current_database() AND pid <> pg_backend_pid()"
+        )
+        assert await cursor.fetchall()
+    assert (await client.get("/api/health")).status_code == 200
 
 
 async def test_unexpected_error_hides_details(settings, caplog):
