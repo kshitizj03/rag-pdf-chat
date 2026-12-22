@@ -1,6 +1,6 @@
 # v2 design
 
-Status: draft for approval, 2026-12-22. Numbers marked *target* are not measured yet.
+Status: approved 2026-12-22. Numbers marked *target* are not measured yet.
 
 ## Intent
 
