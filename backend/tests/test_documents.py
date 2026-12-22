@@ -2,6 +2,7 @@ from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
+from starlette.datastructures import UploadFile
 
 from tests.pdfs import make_pdf
 
@@ -130,8 +131,58 @@ async def test_bad_requests_are_refused(client, visitor, pool, kwargs):
     )
 
     assert response.status_code == 400
+    assert response.json()["detail"] == "Send one PDF in the field named file."
     assert await count(pool, "documents") == 0
     assert await count(pool, "usage_events") == 0
+
+
+async def test_refused_upload_is_never_loaded(make_client, visitor, monkeypatch):
+    client = await make_client(uploads_per_visitor=1)
+    headers, _ = await visitor()
+    reads = []
+    read = UploadFile.read
+
+    async def spy(self, size=-1):
+        reads.append(size)
+        return await read(self, size)
+
+    monkeypatch.setattr(UploadFile, "read", spy)
+    assert (await upload(client, headers)).status_code == 202
+    assert -1 in reads  # the spy does see a full read
+    reads.clear()
+
+    assert (await upload(client, headers)).status_code == 429
+    assert reads == [4]
+
+
+async def test_cancelled_upload_is_not_a_server_error(client, visitor, pool, caplog):
+    headers, _ = await visitor()
+    messages = [
+        {"type": "http.request", "body": b"--x\r\n", "more_body": True},
+        {"type": "http.disconnect"},
+    ]
+    sent = []
+
+    async def receive():
+        return messages.pop(0)
+
+    async def send(message):
+        sent.append(message)
+
+    # httpx cannot hang up halfway, so the app is called directly
+    headers["Content-Type"] = "multipart/form-data; boundary=x"
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": "/api/documents",
+        "query_string": b"",
+        "headers": [(k.lower().encode(), v.encode()) for k, v in headers.items()],
+    }
+    await client._transport.app(scope, receive, send)
+
+    assert sent[0]["status"] == 400
+    assert not [r for r in caplog.records if r.levelname == "ERROR"]
+    assert await count(pool, "documents") == 0
 
 
 async def test_filename_is_only_a_label(client, visitor):
