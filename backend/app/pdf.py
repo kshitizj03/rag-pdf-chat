@@ -11,7 +11,7 @@ STARTUP_SECONDS = 60
 # 40 MB below it, and the largest filing we use needs 110 MB.
 MEMORY_LIMIT_BYTES = 256 * 1024 * 1024
 # for one call: the worker holds and splits it all. The densest ten pages of our filings have 66,000
-MAX_CHARACTERS = 1_000_000
+MAX_CHARACTERS = 300_000
 UNREADABLE = "This PDF could not be read."
 PASSWORD_PROTECTED = "This PDF is password-protected."
 TOO_MUCH_TEXT = "This PDF has too much text."
