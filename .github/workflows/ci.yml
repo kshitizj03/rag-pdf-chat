@@ -35,3 +35,11 @@ jobs:
       - run: pip install -r requirements-dev.txt
       - run: ruff check .
       - run: pytest
+
+  live-image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t rag-live backend
+      # it has fewer packages than the image the tests use
+      - run: docker run --rm rag-live python -c "import app.main, app.worker"
