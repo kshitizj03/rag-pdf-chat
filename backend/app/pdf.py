@@ -70,6 +70,7 @@ def _serve(conn) -> None:
             except Exception:  # includes running into the memory limit
                 reply = False, UNREADABLE
             signal.alarm(0)
+            pymupdf.TOOLS.reset_mupdf_warnings()  # kept even when not displayed
             conn.send(reply)
     except (EOFError, OSError):  # the parent is gone, or the file could not be opened
         pass
