@@ -1,3 +1,6 @@
+import os
+import time
+
 import httpx
 import psycopg
 
@@ -19,6 +22,24 @@ async def test_health_after_the_database_drops_connections(client, database_url)
         )
         assert await cursor.fetchall()
     assert (await client.get("/api/health")).status_code == 200
+
+
+async def test_health_when_the_database_is_down(client, database_url):
+    name = psycopg.conninfo.conninfo_to_dict(database_url)["dbname"]
+    server = os.environ["TEST_DATABASE_URL"]
+    async with await psycopg.AsyncConnection.connect(server, autocommit=True) as conn:
+        await conn.execute(f"ALTER DATABASE {name} ALLOW_CONNECTIONS false")
+        await conn.execute(
+            "SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity WHERE datname = %s",
+            [name],
+        )
+    started = time.monotonic()
+
+    r = await client.get("/api/health")
+
+    assert time.monotonic() - started < 5
+    assert r.status_code == 503
+    assert r.json().keys() == {"detail", "request_id"}
 
 
 async def test_unexpected_error_hides_details(settings, caplog):

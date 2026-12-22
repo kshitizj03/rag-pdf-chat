@@ -1,7 +1,9 @@
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 from uuid import uuid4
 
+import psycopg
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
@@ -12,6 +14,8 @@ from app.config import Settings, get_settings
 from app.db import migrate, open_pool
 from app.documents import router as documents_router
 from app.visitors import router as visitors_router
+
+HEALTH_SECONDS = 4
 
 log = logging.getLogger("app")
 
@@ -73,8 +77,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/health")
     async def health():
-        async with pool.connection() as conn:
-            await conn.execute("SELECT 1")
+        async def query():
+            async with pool.connection() as conn:
+                await conn.execute("SELECT 1")
+
+        try:
+            # shielded: psycopg takes up to 10 s to give up a query when it is cancelled
+            await asyncio.wait_for(asyncio.shield(query()), HEALTH_SECONDS)
+        except (TimeoutError, psycopg.Error):
+            raise HTTPException(503, "The database can't be reached.") from None
         return {"status": "ok"}
 
     return app

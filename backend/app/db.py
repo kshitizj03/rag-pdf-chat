@@ -5,6 +5,15 @@ from pgvector.psycopg import register_vector_async
 from psycopg_pool import AsyncConnectionPool
 
 MIGRATIONS = Path(__file__).parent.parent / "migrations"
+# A connection can be dropped without notice. With these, a query on one fails after about 30 s
+# instead of many minutes. No statement_timeout: a transaction pooler doesn't keep session state.
+DEAD_CONNECTION = {
+    "connect_timeout": 10,
+    "keepalives_idle": 10,
+    "keepalives_interval": 5,
+    "keepalives_count": 4,
+    "tcp_user_timeout": 30_000,  # milliseconds, for data that was sent and never acknowledged
+}
 MIGRATION_LOCK = 1  # advisory lock key; any other use of advisory locks needs a different one
 
 
@@ -23,7 +32,7 @@ def open_pool(url: str) -> AsyncConnectionPool:
         min_size=1,
         max_size=5,
         # a transaction pooler may run each transaction on another backend, so prepare nothing
-        kwargs={"prepare_threshold": None},
+        kwargs={"prepare_threshold": None, **DEAD_CONNECTION},
         configure=_register_vector,
         # a database that sleeps when idle drops connections while this process stays up
         check=AsyncConnectionPool.check_connection,

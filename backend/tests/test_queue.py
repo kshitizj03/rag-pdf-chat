@@ -199,7 +199,7 @@ async def test_saving_progress_resets_attempts(pool, make_document):
     assert await claim(pool) is None  # saving renewed the lease
 
 
-async def test_three_attempts_without_progress_fail(pool, make_document):
+async def test_three_attempts_without_progress_fail(pool, make_document, caplog):
     await make_document(status="queued")
     for _ in range(3):
         lease = await claim(pool)
@@ -209,6 +209,7 @@ async def test_three_attempts_without_progress_fail(pool, make_document):
 
     status, _, _, _, error, token, expires = await state(pool, lease.document_id)
     assert (status, error) == ("failed", "This PDF could not be processed.")
+    assert f"{lease.document_id} failed: {error}" in caplog.text
     assert (token, expires) == (None, None)
 
 

@@ -199,6 +199,43 @@ async def test_out_of_quota_waits_then_continues(pool, add_pdf, fake_ai, configu
     assert await passage_pages(pool) == list(range(1, 13))
 
 
+async def test_no_claims_while_the_provider_is_away(
+    pool, add_pdf, visitor, make_document, fake_ai, configure, running, monkeypatch, caplog
+):
+    caplog.set_level("INFO")
+    monkeypatch.setattr(worker, "PROVIDER_RETRY_SECONDS", 1)
+    monkeypatch.setattr(worker, "CLEAN_UP_SECONDS", 0)
+    claimed = []
+
+    async def spy(*args):
+        lease = await claim(*args)
+        if lease:
+            claimed.append(lease.document_id)
+        return lease
+
+    monkeypatch.setattr(worker, "claim", spy)
+    for text in ("one", "two"):
+        await add_pdf(make_pdf([text]))
+    settings = configure(fake_ai(fail_after=0))
+    running(settings)
+    await wait_for(pool, "SELECT 1 FROM documents WHERE status = 'queued' AND run_after > now()")
+    _, visitor_id = await visitor()
+    await make_document(visitor_id, expired=True)
+
+    await asyncio.sleep(2.5)  # both documents are due, and the provider was tried again
+
+    assert len(claimed) == 1
+    assert caplog.text.count("provider still away") >= 2
+    assert not await sql(pool, "SELECT 1 FROM documents WHERE delete_after < now()")  # cleaned up
+
+    settings.cloudflare_base_url = fake_ai()
+    await wait_for(
+        pool, "SELECT 1 FROM documents HAVING count(*) FILTER (WHERE status = 'ready') = 2"
+    )
+    assert len(claimed) == 3
+    assert caplog.text.count("provider is back") == 1
+
+
 async def test_other_errors_are_retried_and_counted(
     pool, add_pdf, configure, work, monkeypatch, caplog
 ):

@@ -1,12 +1,16 @@
 """The documents table is the job queue. A worker holds a document under a lease token."""
 
+import logging
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from uuid import UUID
 
+from pgvector import Vector
 from psycopg_pool import AsyncConnectionPool
 
 from app.passages import Passage
+
+log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -26,7 +30,7 @@ async def claim(pool: AsyncConnectionPool, lease_seconds: int, max_attempts: int
     values = {"lease_seconds": lease_seconds, "max_attempts": max_attempts}
     async with pool.connection() as conn:
         # SKIP LOCKED here too, so that workers never wait for each other or deadlock
-        await conn.execute(
+        cursor = await conn.execute(
             """
             UPDATE documents SET status = 'failed', error = 'This PDF could not be processed.',
                    lease_token = NULL, lease_expires_at = NULL
@@ -36,9 +40,11 @@ async def claim(pool: AsyncConnectionPool, lease_seconds: int, max_attempts: int
                 AND (status = 'queued' OR (status = 'processing' AND lease_expires_at < now()))
               FOR UPDATE SKIP LOCKED
             )
+            RETURNING id, error
             """,
             values,
         )
+        failed = await cursor.fetchall()
         cursor = await conn.execute(
             """
             UPDATE documents SET status = 'processing', attempts = attempts + 1,
@@ -57,6 +63,8 @@ async def claim(pool: AsyncConnectionPool, lease_seconds: int, max_attempts: int
             values,
         )
         row = await cursor.fetchone()
+    for document_id, error in failed:
+        log.warning("document %s failed: %s", document_id, error)
     return Lease(*row) if row else None
 
 
@@ -95,7 +103,11 @@ async def save_batch(
         await conn.cursor().executemany(
             "INSERT INTO passages (document_id, page, position, header, text, embedding)"
             " VALUES (%s, %s, %s, %s, %s, %s)",
-            [(lease.document_id, p.page, p.position, p.header, p.text, v) for p, v in passages],
+            [
+                # a Vector is sent in binary, a list as text at several times the size
+                (lease.document_id, p.page, p.position, p.header, p.text, Vector(v))
+                for p, v in passages
+            ],
         )
         await conn.execute(
             "UPDATE documents SET pages_done = %s, page_count = %s, attempts = 0,"

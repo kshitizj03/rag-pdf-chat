@@ -156,9 +156,10 @@ async def _claim(pool: AsyncConnectionPool, settings: Settings) -> Lease | None:
 
 async def process(
     pool: AsyncConnectionPool, lease: Lease, reader: PdfReader, settings: Settings
-) -> None:
-    """Finish the document, fail it or put it back."""
+) -> bool:
+    """Finish the document, fail it or put it back. False if the model provider is away."""
     document_id = lease.document_id
+    provider_answers = True
     try:
         try:
             await _save_while_leased(pool, lease, reader, settings)
@@ -168,6 +169,7 @@ async def process(
             await fail(pool, lease, error.reason)
             log.info("document %s failed: %s", document_id, error.reason)
         except ProviderUnavailable as error:
+            provider_answers = False
             await retry_later(pool, lease, PROVIDER_RETRY_SECONDS, count_attempt=False)
             log.warning("document %s postponed: %s", document_id, error)
         except LeaseLost:
@@ -182,6 +184,7 @@ async def process(
     except asyncio.CancelledError:
         await _put_back(pool, lease)
         raise
+    return provider_answers
 
 
 async def run(settings: Settings) -> None:
@@ -199,15 +202,27 @@ async def run(settings: Settings) -> None:
             await migrate(pool)
             log.info("worker started")
             next_clean_up = 0
+            # While the provider is away nothing is claimed: each claim downloads the whole PDF, and
+            # the live database has a monthly limit on that
+            provider_answers, next_try = True, 0
             while True:
                 lease = None
                 try:
                     if time.monotonic() >= next_clean_up:
                         next_clean_up = time.monotonic() + CLEAN_UP_SECONDS
                         await clean_up(pool)
-                    lease = await _claim(pool, settings)
+                    if not provider_answers and time.monotonic() >= next_try:
+                        next_try = time.monotonic() + PROVIDER_RETRY_SECONDS
+                        await embed(["hello"], settings)
+                        provider_answers = True
+                        log.info("worker: the model provider is back")
+                    if provider_answers:
+                        lease = await _claim(pool, settings)
                     if lease:
-                        await process(pool, lease, reader, settings)
+                        provider_answers = await process(pool, lease, reader, settings)
+                        next_try = time.monotonic() + PROVIDER_RETRY_SECONDS
+                except ProviderUnavailable as error:
+                    log.warning("worker: model provider still away: %s", error)
                 except Exception as error:  # the database is away
                     log.error("worker: %s", _describe(error))
                     lease = None
