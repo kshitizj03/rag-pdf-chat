@@ -330,7 +330,7 @@ local fake stood in for Workers AI, so the real service's network time is not in
 | Peak memory, of which page cache | 232 MB, 91 MB | 271 MB, 108 MB |
 
 Idle memory was 128 to 131 MB (about 43 MB of it page cache), and the peak with both files one after the other 277 MB.
-`/api/health` answered in 0.25 s (median) and 0.37 s at most while a file was processed. At this rate a 300-page upload
+`/api/health` answered in 0.24 s (median) and 0.37 s at most while a file was processed. At this rate a 300-page upload
 takes about 2 minutes.
 
 **How far the models go (estimate).** With 10 passages in the prompt, a question costs about 40 to 100 neurons depending on the model, so

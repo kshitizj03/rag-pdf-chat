@@ -11,7 +11,7 @@ database. The plan is in [docs/DESIGN.md](docs/DESIGN.md).
 - An API for anonymous visitors to upload, list and delete PDFs, with daily upload limits (switched off in Docker Compose).
   Other visitors can't see your uploads, and they expire after 24 hours.
 - A job queue in Postgres and a worker that reads each PDF, splits it into passages that never cross a page, and stores
-  them with their embeddings, showing progress page by page.
+  them with their embeddings, showing progress after every 10 pages.
 - PDFs are only opened in a child process with a time limit and a memory limit, and nothing from their text is logged.
 
 ## A worker can die halfway through

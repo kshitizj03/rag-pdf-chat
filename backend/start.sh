@@ -6,7 +6,8 @@ stop() { kill -TERM "${pids[@]}" 2>/dev/null; }
 pids=()
 trap stop TERM INT
 
-uvicorn app.main:create_app --factory --host 0.0.0.0 --port "${PORT:-8000}" --no-proxy-headers &
+uvicorn app.main:create_app --factory --host 0.0.0.0 --port "${PORT:-8000}" --no-proxy-headers \
+  --timeout-graceful-shutdown 10 &  # it would wait for a slow upload without limit
 pids+=($!)
 python -m app &
 pids+=($!)

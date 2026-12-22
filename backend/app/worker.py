@@ -223,6 +223,10 @@ async def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     # at INFO it logs full URLs, which contain the Cloudflare account id
     logging.getLogger("httpx").setLevel(logging.WARNING)
+    # its warnings can carry a database error's message, which can quote a row. The pool's say
+    # that the database can't be reached
+    logging.getLogger("psycopg").setLevel(logging.ERROR)
+    logging.getLogger("psycopg.pool").setLevel(logging.WARNING)
     await run(get_settings())
     # a thread that still splits or embeds can't be stopped, and a normal exit would wait for it
     os._exit(0)
