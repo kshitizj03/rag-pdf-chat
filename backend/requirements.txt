@@ -1,32 +1,7 @@
-# FastAPI and server
-fastapi==0.109.2
-uvicorn[standard]==0.27.1
-python-multipart==0.0.9
-
-# Database
-chromadb==0.4.22
-numpy<2.0  # ChromaDB 0.4.22 incompatible with NumPy 2.x
-
-# Google Gemini
-google-generativeai>=0.7.0  # Newer version supports system_instruction and better async
-
-# PDF processing
-PyMuPDF==1.23.21
-
-# Token counting
-tiktoken==0.6.0
-
-# Environment and config
-python-dotenv==1.0.1
-pydantic-settings==2.1.0
-
-# Rate limiting
-slowapi==0.1.9
-
-# Utilities
-uuid6==2024.1.12
-tenacity==8.2.3
-structlog==24.1.0
-
-# SSE streaming
-sse-starlette==1.8.2
+fastapi==0.168.4
+uvicorn==0.58.0
+psycopg[binary]==3.3.10
+psycopg-pool==3.3.4
+pgvector==0.5.1
+pydantic-settings==2.16.4
+httpx==0.29.0

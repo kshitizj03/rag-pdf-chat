@@ -1,38 +1,45 @@
 services:
-  backend:
+  db:
+    image: pgvector/pgvector:1.0.0-pg17
+    environment:
+      POSTGRES_PASSWORD: postgres
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres", "-h", "127.0.0.1"]
+      interval: 2s
+      retries: 30
+
+  api:
     build:
       context: ./backend
-      dockerfile: Dockerfile
-    ports:
-      - "8000:8000"
-    environment:
-      - GEMINI_API_KEY=${GEMINI_API_KEY}
-      - CHROMA_PERSIST_DIR=/data/chroma
-      - FRONTEND_URL=http://localhost:3000
-      - DEBUG=false
-    volumes:
-      - chroma_data:/data/chroma
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
-      start_period: 10s
-    restart: unless-stopped
-
-  frontend:
-    build:
-      context: ./frontend
-      dockerfile: Dockerfile
       args:
-        - VITE_API_URL=http://localhost:8000
+        REQUIREMENTS: requirements-dev.txt
     ports:
-      - "3000:3000"
+      - "127.0.0.1:8000:8000"
+    environment:
+      DATABASE_URL: postgresql://postgres:postgres@db/postgres
+      UPLOADS_PER_VISITOR: 0
+      UPLOADS_PER_IP: 0
+      UPLOADS_PER_DAY: 0
     depends_on:
-      backend:
+      db:
         condition: service_healthy
-    restart: unless-stopped
+
+  test:
+    profiles: [test]
+    build:
+      context: ./backend
+      args:
+        REQUIREMENTS: requirements-dev.txt
+    entrypoint: ["python", "-m", "pytest"]
+    volumes:
+      - ./backend:/app
+    environment:
+      TEST_DATABASE_URL: postgresql://postgres:postgres@db/postgres
+    depends_on:
+      db:
+        condition: service_healthy
 
 volumes:
-  chroma_data:
-    driver: local
+  pgdata:

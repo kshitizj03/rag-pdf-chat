@@ -1,0 +1,75 @@
+import logging
+from contextlib import asynccontextmanager
+from uuid import uuid4
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException
+
+from app.config import Settings, get_settings
+from app.db import migrate, open_pool
+
+log = logging.getLogger("app")
+
+
+def _error(request: Request, status: int, detail: str, headers=None, exc=None) -> JSONResponse:
+    request_id = str(uuid4())
+    log.log(
+        logging.ERROR if status >= 500 else logging.WARNING,
+        "request %s: %s %s returned %s",
+        request_id,
+        request.method,
+        request.url.path,
+        status,
+        exc_info=exc,
+    )
+    return JSONResponse({"detail": detail, "request_id": request_id}, status, headers)
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    settings = settings or get_settings()
+    pool = open_pool(settings.database_url)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        async with pool:
+            await migrate(pool)
+            yield
+
+    app = FastAPI(lifespan=lifespan)
+    app.state.pool = pool
+
+    @app.exception_handler(HTTPException)
+    async def http_error(request: Request, exc: HTTPException):
+        return _error(request, exc.status_code, exc.detail, exc.headers)
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_request(request: Request, exc: RequestValidationError):
+        return _error(request, 422, "The request is not valid.")
+
+    # A middleware, not an exception handler: a handler for Exception runs outside CORS,
+    # so the browser could not read its response.
+    @app.middleware("http")
+    async def unexpected_error(request: Request, call_next):
+        try:
+            return await call_next(request)
+        except Exception as exc:
+            return _error(request, 500, "Something went wrong on our side.", exc=exc)
+
+    # added last, so it is the outermost middleware
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=[settings.site_origin],
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    @app.get("/api/health")
+    async def health():
+        async with pool.connection() as conn:
+            await conn.execute("SELECT 1")
+        return {"status": "ok"}
+
+    return app
