@@ -62,3 +62,33 @@ async def make_client(settings):
 @pytest.fixture
 async def client(make_client):
     return await make_client()
+
+
+@pytest.fixture
+def visitor(client, pool):
+    """`await visitor()` makes a new one and returns (headers, visitor_id)."""
+
+    async def make():
+        token = (await client.post("/api/visitors")).json()["token"]
+        async with pool.connection() as conn:
+            cursor = await conn.execute("SELECT max(id) FROM visitors")
+            (visitor_id,) = await cursor.fetchone()
+        return {"Authorization": f"Bearer {token}"}, visitor_id
+
+    return make
+
+
+@pytest.fixture
+def make_document(pool):
+    async def make(visitor_id=None, status="ready", expired=False):
+        # shared filings never expire, uploads expire later unless the test says they already did
+        lifetime = "-1 minute" if expired else "1 day" if visitor_id else None
+        async with pool.connection() as conn:
+            cursor = await conn.execute(
+                "INSERT INTO documents (visitor_id, filename, size_bytes, status, delete_after)"
+                " VALUES (%s, 'a.pdf', 1, %s, now() + %s::interval) RETURNING id",
+                [visitor_id, status, lifetime],
+            )
+            return (await cursor.fetchone())[0]
+
+    return make
