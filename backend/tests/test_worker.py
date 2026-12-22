@@ -166,7 +166,7 @@ async def test_permanent_failures(
 @pytest.mark.parametrize(
     ("second_page", "max_passages", "expected"),
     [
-        ("", 3000, ("ready", None)),  # the text was on a page saved before the restart
+        ("", 1000, ("ready", None)),  # the text was on a page saved before the restart
         ("two", 1, ("failed", "This PDF has too much text.")),
     ],
 )

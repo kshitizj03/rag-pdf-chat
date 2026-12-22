@@ -5,6 +5,8 @@ from uuid import UUID
 from fastapi import APIRouter, HTTPException, Request
 from psycopg import AsyncConnection
 
+from app.limits import client_ip, record
+
 router = APIRouter()
 
 
@@ -15,7 +17,12 @@ def _hash(token: str) -> bytes:
 @router.post("/api/visitors", status_code=201)
 async def create_visitor(request: Request):
     token = secrets.token_urlsafe(32)
-    async with request.app.state.pool.connection() as conn:
+    settings = request.app.state.settings
+    async with request.app.state.pool.connection() as conn, conn.transaction():
+        ip = client_ip(request, settings)
+        await record(
+            conn, "visitor", None, ip, 0, settings.visitors_per_ip, 0, salt=settings.ip_salt
+        )
         await conn.execute("INSERT INTO visitors (token_hash) VALUES (%s)", [_hash(token)])
     return {"token": token}
 

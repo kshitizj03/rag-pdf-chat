@@ -1,9 +1,11 @@
+import asyncio
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
 from starlette.datastructures import UploadFile
 
+from app import documents
 from tests.pdfs import make_pdf
 
 PDF = make_pdf(["Capital expenditure was 1,577."])
@@ -84,7 +86,7 @@ async def test_bad_files_are_refused(make_client, visitor, pool, content, status
     assert response.status_code == status
     assert set(response.json()) == {"detail", "request_id"}
     assert await count(pool, "documents") == 0
-    assert await count(pool, "usage_events") == 0
+    assert await count(pool, "usage_events WHERE kind = 'upload'") == 0
 
 
 @pytest.mark.parametrize("declared", [True, False], ids=["content-length", "chunked"])
@@ -133,7 +135,7 @@ async def test_bad_requests_are_refused(client, visitor, pool, kwargs):
     assert response.status_code == 400
     assert response.json()["detail"] == "Send one PDF in the field named file."
     assert await count(pool, "documents") == 0
-    assert await count(pool, "usage_events") == 0
+    assert await count(pool, "usage_events WHERE kind = 'upload'") == 0
 
 
 async def test_refused_upload_is_never_loaded(make_client, visitor, monkeypatch):
@@ -183,6 +185,25 @@ async def test_cancelled_upload_is_not_a_server_error(client, visitor, pool, cap
     assert sent[0]["status"] == 400
     assert not [r for r in caplog.records if r.levelname == "ERROR"]
     assert await count(pool, "documents") == 0
+
+
+async def test_upload_that_never_ends_is_cut_off(client, visitor, pool, monkeypatch):
+    monkeypatch.setattr(documents, "UPLOAD_SECONDS", 0.2)
+    headers, _ = await visitor()
+    headers["Content-Type"] = "multipart/form-data; boundary=x"
+
+    async def body():
+        yield b'--x\r\nContent-Disposition: form-data; name="file"; filename="a.pdf"\r\n\r\n%PDF'
+        await asyncio.sleep(60)
+
+    response = await asyncio.wait_for(
+        client.post("/api/documents", headers=headers, content=body()), 5
+    )
+
+    assert response.status_code == 408
+    assert response.json()["detail"] == "The upload took too long."
+    assert await count(pool, "documents") == 0
+    assert await count(pool, "usage_events WHERE kind = 'upload'") == 0
 
 
 async def test_filename_is_only_a_label(client, visitor):

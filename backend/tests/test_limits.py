@@ -16,7 +16,7 @@ async def test_third_upload_today_is_refused(client, visitor, pool):
     assert "You have" in response.json()["detail"]
     assert set(response.json()) == {"detail", "request_id"}
     assert await count(pool, "documents") == 2
-    assert await count(pool, "usage_events") == 2
+    assert await count(pool, "usage_events WHERE kind = 'upload'") == 2
 
 
 async def test_deleting_does_not_give_the_upload_back(client, visitor):
@@ -58,7 +58,22 @@ async def test_zero_means_no_limit_but_usage_is_recorded(make_client, visitor, p
     headers, _ = await visitor()
 
     assert [(await upload(client, headers)).status_code for _ in range(5)] == [202] * 5
-    assert await count(pool, "usage_events") == 5
+    assert await count(pool, "usage_events WHERE kind = 'upload'") == 5
+
+
+async def test_new_visitors_are_limited_per_address(make_client, pool):
+    client = await make_client(visitors_per_ip=2, client_ip_header="cf-connecting-ip")
+
+    async def new_visitor(ip):
+        return await client.post("/api/visitors", headers={"CF-Connecting-IP": ip})
+
+    assert [(await new_visitor("1.1.1.1")).status_code for _ in range(2)] == [201, 201]
+    refused = await new_visitor("1.1.1.1")
+
+    assert refused.status_code == 429
+    assert "network" in refused.json()["detail"]
+    assert (await new_visitor("2.2.2.2")).status_code == 201
+    assert await count(pool, "visitors") == 3
 
 
 async def test_yesterdays_uploads_do_not_count(client, visitor, pool):

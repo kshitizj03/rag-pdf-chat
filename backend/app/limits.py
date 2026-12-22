@@ -51,7 +51,7 @@ def _ip_hash(ip: str, salt: str) -> bytes:
 async def record(
     conn: AsyncConnection,
     kind: str,
-    visitor_id: int,
+    visitor_id: int | None,
     ip: str,
     per_visitor: int,
     per_ip: int,

@@ -261,4 +261,4 @@ async def test_clean_up_deletes_expired_but_not_shared(pool, visitor, make_docum
 
     assert {id for (id,) in await sql(pool, "SELECT id FROM documents")} == {shared, kept}
     assert await sql(pool, "SELECT id FROM visitors") == [(recent,)]
-    assert await sql(pool, "SELECT ip_hash FROM usage_events") == [(b"b",)]
+    assert await sql(pool, "SELECT ip_hash FROM usage_events WHERE kind = 'upload'") == [(b"b",)]

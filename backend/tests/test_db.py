@@ -12,7 +12,7 @@ async def test_migrate_runs_once(pool):  # the fixture has already migrated
 
 async def test_two_processes_can_migrate_at_once(empty_pool):
     results = await asyncio.gather(db.migrate(empty_pool), db.migrate(empty_pool))
-    assert sorted(map(len, results)) == [0, 1]
+    assert sorted(map(len, results)) == [0, len(list(db.MIGRATIONS.glob("*.sql")))]
 
 
 async def test_vectors_load_on_connections_opened_before_the_first_migration(empty_pool):

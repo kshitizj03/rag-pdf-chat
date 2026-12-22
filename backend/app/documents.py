@@ -1,3 +1,4 @@
+import asyncio
 import re
 from contextlib import asynccontextmanager
 from uuid import UUID
@@ -10,6 +11,9 @@ from starlette.requests import ClientDisconnect
 
 from app.limits import client_ip, record
 from app.visitors import current_visitor, visible_documents
+
+# the first megabyte of an upload stays in memory, so nobody may hold one open for long
+UPLOAD_SECONDS = 120
 
 router = APIRouter()
 
@@ -42,7 +46,11 @@ async def _uploaded_file(request: Request, max_bytes: int):
 
     one_pdf = HTTPException(400, "Send one PDF in the field named file.")
     try:
-        form = await Request(request.scope, receive).form(max_files=1, max_fields=0)
+        async with asyncio.timeout(UPLOAD_SECONDS):
+            form = await Request(request.scope, receive).form(max_files=1, max_fields=0)
+    except TimeoutError:
+        # closed, because the rest of the body may still be on its way
+        raise HTTPException(408, "The upload took too long.", {"Connection": "close"}) from None
     except ClientDisconnect:
         raise HTTPException(400, "The upload was interrupted.") from None
     except StarletteHTTPException as exc:
