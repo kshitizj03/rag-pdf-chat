@@ -10,7 +10,11 @@ STARTUP_SECONDS = 60
 # Address space limit for the child: a small file must not eat a 512 MB host. Real memory runs about
 # 40 MB below it, and the largest filing we use needs 110 MB.
 MEMORY_LIMIT_BYTES = 256 * 1024 * 1024
+# for one call: the worker holds and splits it all. The densest ten pages of our filings have 66,000
+MAX_CHARACTERS = 1_000_000
 UNREADABLE = "This PDF could not be read."
+PASSWORD_PROTECTED = "This PDF is password-protected."
+TOO_MUCH_TEXT = "This PDF has too much text."
 
 
 class BadPdf(Exception):
@@ -47,14 +51,19 @@ def _serve(conn) -> None:
             try:
                 with pymupdf.open(path, filetype="pdf") as doc:
                     if doc.needs_pass:
-                        reply = False, "This PDF is password-protected."
+                        reply = False, PASSWORD_PROTECTED
                     elif not doc.is_pdf:  # filetype is only a hint, images open too
                         reply = False, UNREADABLE
                     elif start is None:
                         reply = True, doc.page_count
                     else:
-                        pages = range(start, stop)
-                        reply = True, [_clean(doc[i].get_text("text", sort=True)) for i in pages]
+                        texts, total = [], 0
+                        for i in range(start, stop):
+                            texts.append(_clean(doc[i].get_text("text", sort=True)))
+                            total += len(texts[-1])
+                            if total > MAX_CHARACTERS:
+                                break
+                        reply = (False, TOO_MUCH_TEXT) if total > MAX_CHARACTERS else (True, texts)
             except Exception:  # includes running into the memory limit
                 reply = False, UNREADABLE
             signal.alarm(0)
@@ -116,7 +125,7 @@ class PdfReader:
             self.close()
             raise PdfTimeout from error
         if not ok:
-            if value == UNREADABLE:
+            if value != PASSWORD_PROTECTED:
                 # the child may still hold most of its memory limit and fail a good file with it.
                 # Closed here: a child that exits by itself could race with the next call
                 self.close()

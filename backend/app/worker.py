@@ -15,7 +15,7 @@ from app.config import Settings, get_settings
 from app.db import migrate, open_pool
 from app.embed import ProviderUnavailable, embed
 from app.passages import Passage, split_page
-from app.pdf import BadPdf, PdfReader
+from app.pdf import TOO_MUCH_TEXT, BadPdf, PdfReader
 from app.queue import (
     Lease,
     LeaseLost,
@@ -94,7 +94,7 @@ async def _save_passages(
             passages = await asyncio.to_thread(_split, texts, start + 1, lease.filename)
             saved += len(passages)
             if saved > settings.max_passages:
-                raise BadPdf("This PDF has too much text.")
+                raise BadPdf(TOO_MUCH_TEXT)
             vectors = await embed([f"{p.header}\n{p.text}" for p in passages], settings)
             batch = list(zip(passages, vectors, strict=True))
             await save_batch(pool, lease, batch, stop, page_count, settings.lease_seconds)

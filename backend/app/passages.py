@@ -78,6 +78,12 @@ def split_page(text: str, page: int, filename: str, max_tokens: int = 400) -> li
     chunks.append(current)
 
     title = re.sub(r"\.pdf$", "", filename, flags=re.IGNORECASE)[:60]
+    headings, latest = [], None  # for each line, the nearest heading at or above it
+    for line in lines:
+        if _is_heading(line):
+            latest = line
+        headings.append(latest)
+
     passages = []
     for chunk in chunks:
         body = "\n".join(
@@ -86,7 +92,7 @@ def split_page(text: str, page: int, filename: str, max_tokens: int = 400) -> li
         if not body:
             continue
         first = next(number for number, part, _ in chunk if part)
-        heading = next((line for line in reversed(lines[: first + 1]) if _is_heading(line)), None)
+        heading = headings[first]
         header = f"{title} | page {page}" + (f" | {heading}" if heading else "")
         header = _cut(header, HEADER_TOKENS)[0]  # only odd scripts or punctuation runs are cut
         passages.append(Passage(page, len(passages), header, body))

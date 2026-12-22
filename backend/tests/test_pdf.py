@@ -144,6 +144,24 @@ def test_too_much_memory_is_a_bad_pdf(reader, pdf_file):
     assert reader._process.pid != pid
 
 
+def test_too_much_text_in_one_call(reader, pdf_file):
+    from app.pdf import BadPdf
+
+    text = "\n".join(["word " * 100] * 1300)
+    with pymupdf.open() as doc:
+        for _ in range(2):  # about 550,000 characters each, so only both together are too many
+            doc.new_page(height=2700).insert_text((10, 50), text, fontsize=1, lineheight=1.5)
+        path = pdf_file(doc.tobytes(deflate=True))
+    reader.timeout_seconds = 60
+    reader.page_count(path)
+    pid = reader._process.pid
+    with pytest.raises(BadPdf) as error:
+        reader.read_pages(path, 0, 2)
+    assert error.value.reason == "This PDF has too much text."
+    reader.page_count(path)
+    assert reader._process.pid != pid  # the old child could still hold all that text
+
+
 def test_stuck_child_ends_itself(reader, pdf_file, tmp_path):
     reader.page_count(pdf_file())
     fifo = tmp_path / "stuck"

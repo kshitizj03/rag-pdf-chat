@@ -121,3 +121,14 @@ def test_table_of_contents_link_is_not_a_heading(link):
     assert passage.header == "3M 2018 10-K | page 4"
     text = "\n".join(["Liquidity", link, *[words(20, i) + " 1." for i in range(60)]])
     assert split(text)[-1].header == "3M 2018 10-K | page 4 | Liquidity"
+
+
+def test_long_page_without_a_heading_is_scanned_once(monkeypatch):
+    from app import passages
+
+    scanned = []
+    monkeypatch.setattr(passages, "_is_heading", lambda line: scanned.append(line))
+    lines = [words(20, i) for i in range(500)]
+
+    assert len(split("\n".join(lines))) > 20
+    assert len(scanned) <= len(lines)
