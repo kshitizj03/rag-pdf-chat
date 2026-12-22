@@ -62,7 +62,7 @@ v1 stays available at tag `v1.0.0` and branch `v1`.
 ## How it works
 
 ```
-Browser ──► FastAPI (serves the React app and the API)
+Browser ──► FastAPI                  (the React app is served separately, as static files)
                │  upload: store PDF, status = queued
                │  question: search ─► model ─► check citations ─► stream
                ▼
@@ -71,8 +71,8 @@ Browser ──► FastAPI (serves the React app and the API)
             Worker: claim ─► read pages ─► split ─► embed ─► save, page by page
 ```
 
-Locally, Compose runs the API and one or more workers as separate processes. The free host has no background processes, so
-there the same worker code runs inside a request (see [Processing an upload](#processing-an-upload)).
+The API and the worker are separate processes from one Docker image. Compose runs them as two services, and the worker can be scaled.
+On the live site both run in one small container.
 
 ### Technology
 
@@ -105,7 +105,7 @@ upgrade if that cap has to grow.
 ### Processing an upload
 
 1. The API checks the file (PDF signature, size, visitor's limits), stores it with `status = queued` and returns
-   at once. The size limit is a setting: 20 MB locally, 4 MB on the live site because the host refuses larger requests.
+   at once. The size limit is a setting: 20 MB locally, 10 MB on the live site.
 2. A worker claims one document with `FOR UPDATE SKIP LOCKED`, sets a random lease token and a 60-second lease,
    and renews the lease while it works.
 3. It reads the text, splits it and embeds it, one batch of pages at a time. Each batch is saved in one
@@ -117,10 +117,8 @@ upgrade if that cap has to grow.
 
 The browser polls the document's status every 2 seconds and shows pages done.
 
-**On the live site** there is no always-on worker. After an upload, the page sends a "work" request, which runs steps 2 to 5 for up to
-4 minutes. If the visitor closes the tab or the host stops the request, the lease runs out and the next work request
-continues from `pages done`. A daily job picks up anything left over. The code is the same as the local worker's; only what starts
-it differs.
+The live host stops the container after 15 idle minutes and gives no warning. That is just another crashed worker: when the site wakes,
+the lease has run out and the worker continues from `pages done`.
 
 ### Splitting text into passages
 
@@ -199,19 +197,20 @@ chat. Keyboard use, focus and contrast meet WCAG AA, and markings never rely on 
 
 | Method | Path | |
 |---|---|---|
+| `POST` | `/api/visitors` | returns a new visitor token |
 | `GET` | `/api/documents` | shared and own documents, with progress |
 | `POST` | `/api/documents` | upload, returns `202` |
 | `DELETE` | `/api/documents/{id}` | own documents only |
 | `GET` | `/api/documents/{id}/pages/{n}.png` | page image, cached by the browser |
 | `POST` | `/api/documents/{id}/pages/{n}/boxes` | where the pieces of a quote are on that page |
-| `POST` | `/api/work` | live site only: process this visitor's queued uploads for up to 4 minutes |
 | `POST` | `/api/questions` | event stream: `token`, `citation`, `trace`, then `done` or `error` |
 | `GET` | `/api/health` | checks the database |
 
 ## Safety and limits
 
-- **Visitors:** the server issues a random 256-bit token in an `HttpOnly`, `Secure`, `SameSite=Lax` cookie and
-  stores only its hash. Someone else's document returns `404`, the same as one that doesn't exist.
+- **Visitors:** the server issues a random 256-bit token and stores only its hash. The browser keeps it in local storage and sends it as a
+  bearer token. A cookie would not work reliably, because the site and the API are on different domains. The API only accepts browser
+  requests from the site's own address, and a strict content security policy guards the stored token. Someone else's document returns `404`, the same as one that doesn't exist.
 - **Limits, checked in Postgres** (all are settings): 20 questions and 2 uploads a day per visitor, 40 questions and 4
   uploads a day per IP, and for the whole site 100 model calls and 10 uploads a day. A follow-up question counts as two
   model calls. When a site-wide limit is hit, or the model provider refuses a request, the demo says so and offers recorded
@@ -220,8 +219,8 @@ chat. Keyboard use, focus and contrast meet WCAG AA, and markings never rely on 
   erased by a daily cleanup job.
 - **Notice next to the upload button:** use public documents only, passages are sent to Cloudflare to be processed, and when
   files are deleted. Cloudflare states that it doesn't train on or keep this content.
-- **Untrusted PDFs:** a PDF is only ever opened in a separate process with a time limit, both when a worker reads it and
-  when a page is drawn. A file that hangs or crashes the reader can't take the API down. Text in a PDF may try to instruct
+- **Untrusted PDFs:** a PDF is only ever opened in a separate, reusable child process with a time limit, both when a worker reads it
+  and when a page is drawn. If it runs over, the child is killed and a new one started. A file that hangs or crashes the reader can't take the API down. Text in a PDF may try to instruct
   the model, so the model has no tools, and its output is rendered without raw HTML, images or links.
 - **Errors:** the visitor sees a plain message and a request ID. Details go only to the log.
 
@@ -276,37 +275,46 @@ day.
 |---|---|
 | No lost or duplicated passages | Test: kill the worker mid-document with two workers running, then compare the passages with a clean run |
 | A slow worker can't overwrite | Test: let its lease expire, let another worker finish, then let the first one try to write |
-| Visitors can't see each other's documents | Test: every document and question route with a second visitor's cookie |
+| Visitors can't see each other's documents | Test: every document and question route with a second visitor's token |
 | Limits work | Test: request number limit + 1 is refused, including when requests arrive together |
-| Many users at once | Load script with a fake 3-second model at 1, 10 and 50 users: time to first word and total time, v1 against v2. Both run in a container limited to 1 CPU and 2 GB, the same as one instance on the live host. *Target: 10 simultaneous answers in under 5 seconds, where v1 took 12 seconds for 4* |
+| Many users at once | Load script with a fake 3-second model at 1, 10 and 50 users: time to first word and total time, v1 against v2. Both run in the same container size, 1 CPU and 2 GB. v2 is also measured at the live host's size, a tenth of a CPU and 512 MB. *Target: 10 simultaneous answers in under 5 seconds, where v1 took 12 seconds for 4* |
 | The demo works | After each deploy and once a day: ask one question on the live site and require a checked citation |
 
 Tests run against a real Postgres, with a fake model server and no API keys. CI runs linting, tests and the build on every push.
 
 ## Hosting
 
-Everything is on a free plan that stops at its limit instead of charging. Limits were checked on 2026-12-22.
+Everything is on a free plan with no payment card, and stops at its limit instead of charging. Limits were checked on 2026-12-22.
 
 | Part | Service | Free limit that matters | At the limit |
 |---|---|---|---|
-| App | Vercel Hobby (Python function, 1 CPU, 2 GB) | 4 CPU-hours a month, 300 seconds per request, 500 MB app size, 4.5 MB per upload | Paused |
-| Database | Neon Free, with pgvector | 1 GB stored, 5 GB of outgoing data a month | Suspended until the next month |
+| React app, recorded answers, page images of the demo filings | Cloudflare static files | None that a demo would reach | n/a |
+| API and worker | Render free web service (a tenth of a CPU, 512 MB) | 750 hours a month, which is more than a full month. Sleeps after 15 idle minutes | Suspended until next month |
+| Database | Neon Free, with pgvector | 1 GB stored, 5 GB of outgoing data a month | Suspended until next month |
 | Models | Cloudflare Workers AI | 10,000 "neurons" a day | Requests fail until the next day, and the demo shows recorded answers |
 
-**How far that goes (estimate).** With 10 passages in the prompt, a question costs about 40 to 100 neurons depending on the model, so
+**Not on Vercel, on purpose.** Vercel can pause every project on an account when one goes over its free limits, and other projects live
+on that account. The Render account holds nothing else, so the worst case is that this demo goes to sleep.
+
+**Waking up.** Render needs about a minute to start a sleeping app. The site itself loads at once, because it is static, and the
+recorded sample questions work straight away with highlighted pages. Meanwhile it wakes the API and says so. Live questions and uploads
+open when it is ready.
+
+**Will it fit?** Tested on 2026-12-22 in a container with Render's limits: reading a dense page took 0.19 seconds, drawing one took
+0.31 seconds, and memory peaked at 106 MB. A 300-page upload is therefore about a minute of reading.
+
+**How far the models go (estimate).** With 10 passages in the prompt, a question costs about 40 to 100 neurons depending on the model, so
 100 to 200 questions a day. Preparing a 300-page upload costs about 400. The site-wide limits above are set from this and will be
 corrected with real measurements before launch.
 
-**Why the models don't run inside the app.** Tested on 2026-12-22 in a container with 1 CPU: the app with its models came to 569 MB
-against the 500 MB limit, embedding took 0.25 seconds per passage, and reranking 20 passages took 2.3 seconds even with a smaller
-reranker. One large upload would use about 2 minutes of the 4 CPU-hours.
+**Why the models don't run inside the app.** Also tested, with a full CPU and 2 GB: embedding took 0.25 seconds per passage, reranking
+20 passages took 2.3 seconds even with a smaller reranker, and memory reached 482 MB. A tenth of a CPU would be about ten times slower.
 
-**Things to know**
-- If the Vercel account goes over its limits, Vercel can pause every project on that account, not just this one. The app mostly waits on
-  other services and uses little CPU, and the site-wide limits keep it well below, but usage should be checked after launch.
-- The demo filings' PDFs ship with the app and their page images are cached by the CDN, which keeps database traffic low.
-- **Ruled out:** Google Cloud Run and paid Gemini (both need a card), Gemini's free tier (its terms don't allow it for apps offered to people in
-  the EU, UK or Switzerland), Render's free plan (512 MB and a tenth of a CPU), and Hugging Face Docker Spaces (now needs a paid plan).
+**Rules that keep it free:** no payment card is added to the Render, Neon or Cloudflare accounts, since Render charges for extra traffic if there is
+one. The site-wide limits are checked before any model call.
+
+**Ruled out:** Google Cloud Run and paid Gemini (both need a card), Gemini's free tier (its terms don't allow it for apps offered to people in
+the EU, UK or Switzerland), and Hugging Face Docker Spaces (now needs a paid plan).
 
 The demo ships with 5 filings from the benchmark's list, already processed, and sample questions written for this project.
 
@@ -315,7 +323,7 @@ The demo ships with 5 filings from the benchmark's list, already processed, and 
 Each step ends with something that works and is merged. The live link comes third so that it exists early.
 
 0. **Hosting check:** a throwaway deployment that proves the risky parts work on the free plans: PyMuPDF in a child process,
-   streaming, Neon, and embedding, reranking and chat on Workers AI. If one fails, this document changes before anything is built on it.
+   streaming, Neon, and embedding, reranking and chat on Workers AI, called from Render. If one fails, this document changes before anything is built on it.
 1. **Foundation:** tag v1, new database, upload, worker, crash tests, CI.
 2. **Ask and cite:** passages, merged search, checked citations, page highlights, the new screen.
 3. **Launch:** limits, load test, deployment, daily check. The project can be shown from here on.
