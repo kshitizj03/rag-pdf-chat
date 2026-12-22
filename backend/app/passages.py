@@ -39,11 +39,13 @@ def _is_heading(line: str) -> bool:
         and any(c.isalpha() for c in line)
         and not any(c.isdigit() for c in line)
         and not line.endswith((".", ",", ";"))
+        and line.lower() != "table of contents"  # a link printed at the top of most filing pages
     )
 
 
 def split_page(text: str, page: int, filename: str, max_tokens: int = 400) -> list[Passage]:
-    lines = [line.strip() for line in text.splitlines()]
+    # the tokenizer counts any unbroken word over 100 characters as one unknown token, so cut those
+    lines = [re.sub(r"\S{100}(?=\S)", r"\g<0> ", line.strip()) for line in text.splitlines()]
 
     # A unit is (line number, text, tokens): a whole line, or a word of a line too long to keep.
     # The tokenizer splits on whitespace first, so the counts of joined units simply add up.

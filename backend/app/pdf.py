@@ -1,10 +1,16 @@
 """PDFs come from strangers, so they are only ever opened in a child process that can be killed."""
 
+import math
 import multiprocessing
+import signal
 from pathlib import Path
 
 # importing pymupdf takes about 5 s on the live host, so a new child gets its own, longer limit
 STARTUP_SECONDS = 60
+# Address space limit for the child: a small file must not eat a 512 MB host. Real memory runs about
+# 40 MB below it, and the largest filing we use needs 110 MB.
+MEMORY_LIMIT_BYTES = 256 * 1024 * 1024
+UNREADABLE = "This PDF could not be read."
 
 
 class BadPdf(Exception):
@@ -25,25 +31,35 @@ def _clean(text: str) -> str:
 
 
 def _serve(conn) -> None:
+    import resource  # not on Windows, and only the child needs it
+
+    resource.setrlimit(resource.RLIMIT_AS, (MEMORY_LIMIT_BYTES, MEMORY_LIMIT_BYTES))
     import pymupdf  # only the child pays for it
 
     try:
         conn.send("ready")
         while True:
-            path, start, stop = conn.recv()
+            path, start, stop, timeout = conn.recv()
+            # if the parent dies it can't kill a child stuck in the parser; SIGALRM's default does
+            signal.alarm(math.ceil(timeout) + 1)
+            # missing file or no free descriptor: not the PDF's fault, so let it end the child
+            open(path, "rb").close()
             try:
                 with pymupdf.open(path, filetype="pdf") as doc:
                     if doc.needs_pass:
                         reply = False, "This PDF is password-protected."
+                    elif not doc.is_pdf:  # filetype is only a hint, images open too
+                        reply = False, UNREADABLE
                     elif start is None:
                         reply = True, doc.page_count
                     else:
                         pages = range(start, stop)
                         reply = True, [_clean(doc[i].get_text("text", sort=True)) for i in pages]
-            except Exception:
-                reply = False, "This PDF could not be read."
+            except Exception:  # includes running into the memory limit
+                reply = False, UNREADABLE
+            signal.alarm(0)
             conn.send(reply)
-    except (EOFError, OSError):  # the pipe closed: the parent is gone
+    except (EOFError, OSError):  # the parent is gone, or the file could not be opened
         pass
 
 
@@ -88,7 +104,7 @@ class PdfReader:
             if self._process is None or not self._process.is_alive():
                 self.close()
                 self._start()
-            self._conn.send((str(path), start, stop))
+            self._conn.send((str(path), start, stop, self.timeout_seconds))
             ok, value = self._receive(self.timeout_seconds)
         except (EOFError, OSError) as error:  # TimeoutError is an OSError
             self.close()

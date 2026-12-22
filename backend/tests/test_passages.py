@@ -99,3 +99,25 @@ def test_long_filename_is_cut():
 
 def test_same_input_same_output():
     assert split(LONG_PAGE) == split(LONG_PAGE)
+
+
+def test_unbroken_text_is_cut():
+    from app.passages import count_tokens
+
+    line = "abcdefghij" * 10_000  # the tokenizer would call this a single unknown token
+    passages = split(line)
+    words = [word for p in passages for word in p.text.split()]
+    assert max(map(len, words)) == 100
+    assert "".join(words) == line
+    assert len(passages) > 1
+    assert all(count_tokens(p.text) <= 400 for p in passages)
+    [passage] = split("a" * 100)
+    assert passage.text == "a" * 100
+
+
+@pytest.mark.parametrize("link", ["Table of Contents", "TABLE OF CONTENTS"])
+def test_table_of_contents_link_is_not_a_heading(link):
+    [passage] = split(f"{link}\nCash was 5 billion.")
+    assert passage.header == "3M 2018 10-K | page 4"
+    text = "\n".join(["Liquidity", link, *[words(20, i) + " 1." for i in range(60)]])
+    assert split(text)[-1].header == "3M 2018 10-K | page 4 | Liquidity"
