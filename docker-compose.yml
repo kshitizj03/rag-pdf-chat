@@ -26,6 +26,21 @@ services:
       db:
         condition: service_healthy
 
+  worker:
+    build:
+      context: ./backend
+      args:
+        REQUIREMENTS: requirements-dev.txt
+    command: ["python", "-m", "app"]
+    environment:
+      DATABASE_URL: postgresql://postgres:postgres@db/postgres
+      FASTEMBED_CACHE_PATH: /models
+    volumes:
+      - models:/models
+    depends_on:
+      db:
+        condition: service_healthy
+
   test:
     profiles: [test]
     build:
@@ -43,3 +58,4 @@ services:
 
 volumes:
   pgdata:
+  models:

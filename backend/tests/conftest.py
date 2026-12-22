@@ -1,7 +1,8 @@
 import os
+import signal
 import subprocess
 import sys
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, suppress
 from pathlib import Path
 from uuid import uuid4
 
@@ -118,3 +119,51 @@ def fake_ai():
     for process in processes:
         process.kill()
         process.communicate()
+
+
+@pytest.fixture
+def add_pdf(pool):
+    """`await add_pdf(data)` queues a shared document and returns its id."""
+
+    async def add(data):
+        async with pool.connection() as conn:
+            cursor = await conn.execute(
+                "WITH d AS (INSERT INTO documents (filename, size_bytes)"
+                " VALUES ('secret-name.pdf', %s) RETURNING id)"
+                " INSERT INTO document_files SELECT id, %s FROM d RETURNING document_id",
+                [len(data), data],
+            )
+            return (await cursor.fetchone())[0]
+
+    return add
+
+
+@pytest.fixture
+def start_worker(database_url, tmp_path):
+    """`start_worker(base_url, **settings)` starts a real one. A failed test shows its output."""
+    processes = []
+
+    def start(base_url, **settings):
+        settings = {
+            "database_url": database_url,
+            "embed_backend": "cloudflare",
+            "cloudflare_base_url": base_url,
+            "cloudflare_account_id": "test-account",
+            "cloudflare_api_token": "test-token",
+            "tmpdir": tmp_path,
+        } | settings
+        env = os.environ | {name.upper(): str(value) for name, value in settings.items()}
+        process = subprocess.Popen(
+            [sys.executable, "-m", "app"],
+            cwd=Path(__file__).parent.parent,
+            env=env,
+            start_new_session=True,  # so that its PDF child can be found and killed too
+        )
+        processes.append(process)
+        return process
+
+    yield start
+    for process in processes:
+        with suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)
+        process.wait()

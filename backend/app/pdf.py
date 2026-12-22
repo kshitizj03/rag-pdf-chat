@@ -64,7 +64,7 @@ def _serve(conn) -> None:
 
 
 class PdfReader:
-    """One reused child. Not thread safe: make one call at a time."""
+    """One reused child. Not thread safe, except kill(): make one call at a time."""
 
     def __init__(self, timeout_seconds: float):
         self.timeout_seconds = timeout_seconds
@@ -76,6 +76,12 @@ class PdfReader:
 
     def read_pages(self, path: Path, start: int, stop: int) -> list[str]:
         return self._call(path, start, stop)
+
+    def kill(self) -> None:
+        """End a call that another thread is waiting in. It raises PdfTimeout there."""
+        process = self._process  # the other thread may be clearing it
+        if process is not None:
+            process.kill()
 
     def close(self) -> None:
         if self._process is None:
