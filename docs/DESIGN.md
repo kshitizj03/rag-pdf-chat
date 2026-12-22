@@ -216,11 +216,11 @@ chat. Keyboard use, focus and contrast meet WCAG AA, and markings never rely on 
   model calls. When a site-wide limit is hit, or the model provider refuses a request, the demo says so and offers recorded
   sample answers, labelled as recorded and shipped with the app.
 - **Deletion:** an upload becomes unreachable after 24 hours, or at once when the visitor removes it. An expired file is
-  erased by a daily cleanup job.
+  erased by a cleanup job. A visitor not seen for 30 days is forgotten.
 - **Notice next to the upload button:** use public documents only, passages are sent to Cloudflare to be processed, and when
   files are deleted. Cloudflare states that it doesn't train on or keep this content.
-- **Untrusted PDFs:** a PDF is only ever opened in a separate, reusable child process with a time limit, both when a worker reads it
-  and when a page is drawn. If it runs over, the child is killed and a new one started. A file that hangs or crashes the reader can't take the API down. Text in a PDF may try to instruct
+- **Untrusted PDFs:** a PDF is only ever opened in a separate, reusable child process with a time limit and a memory limit, both when a worker reads it
+  and when a page is drawn. If it runs over time, the child is killed and a new one started. A file that hangs or crashes the reader can't take the API down. Text in a PDF may try to instruct
   the model, so the model has no tools, and its output is rendered without raw HTML, images or links.
 - **Errors:** the visitor sees a plain message and a request ID. Details go only to the log.
 
@@ -296,12 +296,24 @@ Everything is on a free plan with no payment card, and stops at its limit instea
 **Not on Vercel, on purpose.** Vercel can pause every project on an account when one goes over its free limits, and other projects live
 on that account. The Render account holds nothing else, so the worst case is that this demo goes to sleep.
 
-**Waking up.** Render needs about a minute to start a sleeping app. The site itself loads at once, because it is static, and the
+**Waking up.** A small test app on Render took 12.6 seconds to answer after sleeping. The full app loads more, so expect somewhat longer. The site itself loads at once, because it is static, and the
 recorded sample questions work straight away with highlighted pages. Meanwhile it wakes the API and says so. Live questions and uploads
 open when it is ready.
 
-**Will it fit?** Tested on 2026-12-22 in a container with Render's limits: reading a dense page took 0.19 seconds, drawing one took
-0.31 seconds, and memory peaked at 106 MB. A 300-page upload is therefore about a minute of reading.
+**Hosting check, 2026-12-22.** A throwaway app on Render's free plan (Virginia), next to a Neon database in us-east-1:
+
+| Checked | Result |
+|---|---|
+| PDF page read / drawn in the child process | 0.04 to 0.10 s / 0.11 to 0.20 s, after 5 s to start the child once |
+| Memory, app and PDF child | 156 MB of 512 MB |
+| Neon | First connection 0.6 s, queries 0.01 to 0.05 s, pgvector available |
+| Streamed answer from Workers AI | Arrives in pieces, first one after 0.7 to 1.6 s |
+| Visitor's address | `CF-Connecting-IP` is the true address, and a request that forges it is rejected. The first address in `X-Forwarded-For` can be forged, so it is never used |
+| Temporary files | On disk, not in memory |
+
+Checked from a development machine, not from Render: Workers AI and local embeddings of the same 20 passages are identical (lowest cosine similarity
+1.00000), and reranking 20 passages took 0.35 to 0.48 seconds. In a container with a tenth of a CPU, reading 10 pages of real filings took 2.4 to 5.9
+seconds, so a 300-page upload is about 1 to 3 minutes of reading.
 
 **How far the models go (estimate).** With 10 passages in the prompt, a question costs about 40 to 100 neurons depending on the model, so
 100 to 200 questions a day. Preparing a 300-page upload costs about 400. The site-wide limits above are set from this and will be
