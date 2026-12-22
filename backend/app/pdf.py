@@ -110,5 +110,9 @@ class PdfReader:
             self.close()
             raise PdfTimeout from error
         if not ok:
+            if value == UNREADABLE:
+                # the child may still hold most of its memory limit and fail a good file with it.
+                # Closed here: a child that exits by itself could race with the next call
+                self.close()
             raise BadPdf(value)
         return value

@@ -56,10 +56,14 @@ def test_password_protected(reader, pdf_file):
 
     with pymupdf.open() as doc:
         doc.new_page()
-        path = pdf_file(doc.tobytes(encryption=pymupdf.PDF_ENCRYPT_AES_256, user_pw="secret"))
+        data = doc.tobytes(encryption=pymupdf.PDF_ENCRYPT_AES_256, user_pw="secret")
+    reader.page_count(pdf_file())
+    pid = reader._process.pid
     with pytest.raises(BadPdf) as error:
-        reader.page_count(path)
+        reader.page_count(pdf_file(data))
     assert error.value.reason == "This PDF is password-protected."
+    reader.page_count(pdf_file())
+    assert reader._process.pid == pid  # nothing went wrong in the child, so it is kept
 
 
 def test_damaged_file(reader, pdf_file):
@@ -130,11 +134,14 @@ def test_too_much_memory_is_a_bad_pdf(reader, pdf_file):
         data = doc.tobytes()
     assert len(data) < 5000
     reader.timeout_seconds = 30
-    path = pdf_file(data)
+    reader.page_count(pdf_file())
+    pid = reader._process.pid
     with pytest.raises(BadPdf) as error:
-        reader.read_pages(path, 0, 1)
+        reader.read_pages(pdf_file(data), 0, 1)
     assert error.value.reason == "This PDF could not be read."
     assert reader.page_count(pdf_file()) == 3
+    # the old child could still hold most of its limit and fail the next heavy file
+    assert reader._process.pid != pid
 
 
 def test_stuck_child_ends_itself(reader, pdf_file, tmp_path):
