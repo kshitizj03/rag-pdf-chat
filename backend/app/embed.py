@@ -59,13 +59,14 @@ async def _embed_batch(client: httpx.AsyncClient, url: str, texts: list[str]) ->
             response = await client.post(url, json=body)
     except httpx.TransportError as error:
         # `from None`: httpx quotes an illegal header value, which would be the token
+        logger.warning("Cloudflare request failed: %s", type(error).__name__)
         raise ProviderUnavailable(f"Cloudflare: {type(error).__name__}") from None
 
     status = response.status_code
     if status in (401, 403):
         # the operator's problem, it must not fail a visitor's document
         logger.error("Cloudflare refused the API token (%s)", status)
-    if status in (401, 403, 429) or response.is_server_error:
+    if status in (401, 403, 408, 429) or response.is_server_error:
         raise ProviderUnavailable(f"Cloudflare answered {status}")
     if status != 200:
         # codes only: a message from outside could repeat what we sent, token included

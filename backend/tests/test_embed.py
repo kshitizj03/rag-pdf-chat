@@ -108,6 +108,17 @@ async def test_5xx_is_retried_twice(scripted):
     assert len(requests) == 3
 
 
+async def test_408_raises_provider_unavailable(scripted, caplog):
+    # Cloudflare's "timeout" (3007) and "aborted" (3008)
+    url, requests = scripted((408, {"errors": [{"code": 3007, "message": "Timeout"}]}))
+
+    with pytest.raises(embed.ProviderUnavailable):
+        await embed.embed(["a"], cloudflare(url))
+
+    assert len(requests) == 1
+    assert [record for record in caplog.records if record.name == "app.embed"] == []
+
+
 @pytest.mark.parametrize("status", [401, 403])
 async def test_refused_token_is_unavailable_and_logged(scripted, caplog, status):
     url, requests = scripted((status, {"errors": [{"code": 10000, "message": "no"}]}))
@@ -164,6 +175,8 @@ async def test_token_with_a_newline_is_not_leaked(scripted, caplog):
         await embed.embed(["a"], cloudflare(url, token=f"{TOKEN}\nx"))
 
     assert TOKEN not in "".join(traceback.format_exception(error.value)) + caplog.text
+    logged = [(r.levelname, r.getMessage()) for r in caplog.records if r.name == "app.embed"]
+    assert logged == [("WARNING", "Cloudflare request failed: LocalProtocolError")]
 
 
 async def test_local_backend_uses_fastembed(monkeypatch):
@@ -177,6 +190,7 @@ async def test_local_backend_uses_fastembed(monkeypatch):
     monkeypatch.setitem(sys.modules, "fastembed", SimpleNamespace(TextEmbedding=Model))
     embed._local_model.cache_clear()
 
-    assert await embed.embed(["a", "bbb"], Settings(database_url="unused")) == [[1.0], [3.0]]
-
-    embed._local_model.cache_clear()
+    try:
+        assert await embed.embed(["a", "bbb"], Settings(database_url="unused")) == [[1.0], [3.0]]
+    finally:
+        embed._local_model.cache_clear()

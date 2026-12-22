@@ -45,4 +45,4 @@ async def test_local_and_hosted_match():
     local = await embed(PASSAGES, Settings(database_url="unused", embed_backend="local"))
     hosted = await embed(PASSAGES, Settings(database_url="unused", embed_backend="cloudflare"))
 
-    assert min(map(cosine, local, hosted, strict=True)) >= 0.99
+    assert min(cosine(a, b) for a, b in zip(local, hosted, strict=True)) >= 0.99
