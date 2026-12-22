@@ -301,14 +301,14 @@ Everything is on a free plan with no payment card, and stops at its limit instea
 |---|---|---|---|
 | React app, recorded answers, page images of the demo filings | Cloudflare static files | None that a demo would reach | n/a |
 | API and worker | Render free web service (a tenth of a CPU, 512 MB) | 750 hours a month, which is more than a full month. 5 GB of outgoing data a month, and data sent to the database and to other APIs counts. Sleeps after 15 idle minutes | All free services on the account are suspended until next month |
-| Database | Neon Free, with pgvector | 1 GB stored, 5 GB of outgoing data a month, 100 compute-hours a month (400 hours at the smallest size, 0.25). Sleeps after 5 idle minutes | Suspended until next month |
+| Database | Neon Free, with pgvector | 1 GB stored, 5 GB of outgoing data a month, 100 compute-hours a month (400 hours at the smallest size, 0.25). Sleeps after 5 idle minutes | Full storage: new writes fail. The other two: suspended until next month |
 | Models | Cloudflare Workers AI | 10,000 "neurons" a day | Requests fail until the next day, and the demo shows recorded answers |
 
 **What uses them up.** An upload leaves Render once as a file on its way to the database, and once more as passages, vectors and
 the text sent to the model. For the largest allowed upload (10 MB, 1,000 passages) that is about 16 MB, so 10 of them every day come close to
 5 GB a month. Neon sends the file back out when the worker reads it, about 3 GB a month at the same rate. The worker asks the database for work
 every 2 seconds, so the database stays awake as long as the container does, and a container that never sleeps would use up the 400 hours in
-17 days.
+17 days. The asking alone also sends about 2 GB a month out of Render at that rate.
 
 **Not on Vercel, on purpose.** Vercel can pause every project on an account when one goes over its free limits, and other projects live
 on that account. The Render account holds nothing else, so the worst case is that this demo goes to sleep.
@@ -320,12 +320,13 @@ on that account. The Render account holds nothing else, so the worst case is tha
 | Start command | `./start.sh`, which runs the API and the worker. The image's own command runs only the API |
 | `DATABASE_URL` | Neon's direct connection string, not the pooled one |
 | `IP_SALT` | A random secret. With the default, the stored address hashes can be reversed |
-| `CLIENT_IP_HEADER` | `cf-connecting-ip` |
+| `CLIENT_IP_HEADER` | `cf-connecting-ip`. Without it all visitors count as one address and share its limits |
 | `SITE_ORIGIN` | The address of the site, which is the only one the API accepts browser requests from |
 | `MAX_UPLOAD_MB` | `10` |
 | `EMBED_BACKEND` | `cloudflare`, with `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` |
 
-`/api/health` must not be set as Render's health check, because it would keep the database awake.
+`/api/health` must not be set as Render's health check, because it would keep the database awake. Neon's compute size must be
+fixed at 0.25, because it can otherwise grow under load and use up its hours faster.
 
 **Waking up.** A small test app on Render took 12.6 seconds to answer after sleeping. The full app took 12 to 18 seconds from container start to its first answer
 on a development machine limited to a tenth of a CPU, so on Render expect that on top of its own start. The site itself loads at once, because it is static, and the

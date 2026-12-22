@@ -77,15 +77,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/health")
     async def health():
-        async def query():
-            async with pool.connection() as conn:
-                await conn.execute("SELECT 1")
+        async def query() -> bool:
+            # caught here: after a timeout nobody waits for the result any more
+            try:
+                async with pool.connection() as conn:
+                    await conn.execute("SELECT 1")
+            except psycopg.Error:
+                return False
+            return True
 
         try:
             # shielded: psycopg takes up to 10 s to give up a query when it is cancelled
-            await asyncio.wait_for(asyncio.shield(query()), HEALTH_SECONDS)
-        except (TimeoutError, psycopg.Error):
-            raise HTTPException(503, "The database can't be reached.") from None
+            answers = await asyncio.wait_for(asyncio.shield(query()), HEALTH_SECONDS)
+        except TimeoutError:
+            answers = False
+        if not answers:
+            raise HTTPException(503, "The database can't be reached.")
         return {"status": "ok"}
 
     return app
