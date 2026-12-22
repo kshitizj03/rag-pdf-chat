@@ -1,0 +1,198 @@
+from datetime import UTC, datetime, timedelta
+from uuid import uuid4
+
+import pytest
+
+from tests.pdfs import make_pdf
+
+PDF = make_pdf(["Capital expenditure was 1,577."])
+TOO_BIG = b"%PDF" + b"0" * (1024 * 1024 + 1)
+
+
+async def upload(client, headers, content=PDF, filename="a.pdf"):
+    files = {"file": (filename, content, "application/pdf")}
+    return await client.post("/api/documents", headers=headers, files=files)
+
+
+async def count(pool, table):
+    async with pool.connection() as conn:
+        cursor = await conn.execute(f"SELECT count(*) FROM {table}")
+        return (await cursor.fetchone())[0]
+
+
+async def test_upload_is_queued_and_listed(client, visitor, pool):
+    headers, _ = await visitor()
+
+    response = await upload(client, headers)
+
+    assert response.status_code == 202
+    document = response.json()
+    delete_after = datetime.fromisoformat(document.pop("delete_after"))
+    left = delete_after - datetime.now(UTC)
+    assert timedelta(hours=23, minutes=59) < left <= timedelta(hours=24)
+    assert document == {
+        "id": document["id"],
+        "filename": "a.pdf",
+        "size_bytes": len(PDF),
+        "page_count": None,
+        "pages_done": 0,
+        "status": "queued",
+        "error": None,
+        "shared": False,
+    }
+    listed = (await client.get("/api/documents", headers=headers)).json()
+    assert [d["id"] for d in listed] == [document["id"]]
+    async with pool.connection() as conn:
+        cursor = await conn.execute("SELECT content FROM document_files")
+        assert (await cursor.fetchone())[0] == PDF
+
+
+async def test_list_has_shared_first_then_newest_and_only_what_is_visible(
+    client, visitor, make_document
+):
+    headers, me = await visitor()
+    _, other = await visitor()
+    older = await make_document(me)
+    newer = await make_document(me)
+    shared = await make_document()
+    await make_document(other)
+    await make_document(me, expired=True)
+
+    listed = (await client.get("/api/documents", headers=headers)).json()
+
+    assert [d["id"] for d in listed] == [str(shared), str(newer), str(older)]
+    assert [d["shared"] for d in listed] == [True, False, False]
+
+
+@pytest.mark.parametrize("method,path", [("GET", ""), ("POST", ""), ("DELETE", f"/{uuid4()}")])
+async def test_token_is_required(client, method, path):
+    response = await client.request(method, f"/api/documents{path}")
+
+    assert response.status_code == 401
+
+
+@pytest.mark.parametrize(
+    "content,status", [(b"", 400), (b"hello", 400), (TOO_BIG, 413)], ids=["empty", "text", "big"]
+)
+async def test_bad_files_are_refused(make_client, visitor, pool, content, status):
+    client = await make_client(max_upload_mb=1)
+    headers, _ = await visitor()
+
+    response = await upload(client, headers, content)
+
+    assert response.status_code == status
+    assert set(response.json()) == {"detail", "request_id"}
+    assert await count(pool, "documents") == 0
+    assert await count(pool, "usage_events") == 0
+
+
+@pytest.mark.parametrize("declared", [True, False], ids=["content-length", "chunked"])
+async def test_oversized_body_is_not_read_to_the_end(make_client, visitor, pool, declared):
+    client = await make_client(max_upload_mb=1)
+    headers, _ = await visitor()
+    sent = 0
+
+    async def body():
+        nonlocal sent
+        yield b'--x\r\nContent-Disposition: form-data; name="file"; filename="a.pdf"\r\n\r\n%PDF'
+        for _ in range(100):
+            sent += 1
+            yield b"0" * (256 * 1024)
+        yield b"\r\n--x--\r\n"
+
+    headers["Content-Type"] = "multipart/form-data; boundary=x"
+    if declared:
+        headers["Content-Length"] = str(100 * 256 * 1024)
+    response = await client.post("/api/documents", headers=headers, content=body())
+
+    assert response.status_code == 413
+    assert sent == 0 if declared else sent < 10
+    assert await count(pool, "documents") == 0
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {},
+        {"data": {"file": "%PDF"}},
+        {"files": {"other": ("a.pdf", PDF)}},
+        {"files": [("file", ("a.pdf", PDF)), ("file", ("b.pdf", PDF))]},
+        {"content": b"not multipart", "headers": {"Content-Type": "multipart/form-data"}},
+        {"content": b"junk", "headers": {"Content-Type": "multipart/form-data; boundary=x"}},
+    ],
+    ids=["nothing", "field", "other-name", "two-files", "no-boundary", "junk"],
+)
+async def test_bad_requests_are_refused(client, visitor, pool, kwargs):
+    headers, _ = await visitor()
+
+    response = await client.post(
+        "/api/documents", **{**kwargs, "headers": headers | kwargs.get("headers", {})}
+    )
+
+    assert response.status_code == 400
+    assert await count(pool, "documents") == 0
+    assert await count(pool, "usage_events") == 0
+
+
+async def test_filename_is_only_a_label(client, visitor):
+    headers, _ = await visitor()
+    name = "../..\\é\x00" + "a" * 500 + ".pdf"
+    # built by hand: httpx would percent-encode the NUL and the backslash
+    body = (
+        f'--x\r\nContent-Disposition: form-data; name="file"; filename="{name}"\r\n\r\n'.encode()
+        + PDF
+        + b"\r\n--x--\r\n"
+    )
+    headers["Content-Type"] = "multipart/form-data; boundary=x"
+
+    response = await client.post("/api/documents", headers=headers, content=body)
+
+    assert response.status_code == 202
+    assert response.json()["filename"] == "é" + "a" * 199
+
+
+async def test_other_visitors_document_is_404(client, visitor, pool):
+    mine, _ = await visitor()
+    theirs, _ = await visitor()
+    document_id = (await upload(client, mine)).json()["id"]
+
+    refused = await client.delete(f"/api/documents/{document_id}", headers=theirs)
+    unknown = await client.delete(f"/api/documents/{uuid4()}", headers=theirs)
+
+    assert refused.status_code == unknown.status_code == 404
+    assert refused.json()["detail"] == unknown.json()["detail"]
+    assert await count(pool, "documents") == 1
+
+
+@pytest.mark.parametrize("kind", ["shared", "expired"])
+async def test_shared_or_expired_document_cannot_be_deleted(
+    client, visitor, make_document, pool, kind
+):
+    headers, me = await visitor()
+    document_id = (
+        await make_document() if kind == "shared" else await make_document(me, expired=True)
+    )
+
+    refused = await client.delete(f"/api/documents/{document_id}", headers=headers)
+    unknown = await client.delete(f"/api/documents/{uuid4()}", headers=headers)
+
+    assert refused.status_code == 404
+    assert refused.json()["detail"] == unknown.json()["detail"]
+    assert await count(pool, "documents") == 1
+
+
+async def test_delete_removes_file_and_passages(client, visitor, pool):
+    headers, _ = await visitor()
+    document_id = (await upload(client, headers)).json()["id"]
+    async with pool.connection() as conn:
+        await conn.execute(
+            "INSERT INTO passages (document_id, page, position, header, text, embedding)"
+            " VALUES (%s, 1, 0, 'h', 't', array_fill(0, ARRAY[384])::vector)",
+            [document_id],
+        )
+
+    response = await client.delete(f"/api/documents/{document_id}", headers=headers)
+
+    assert response.status_code == 204
+    for table in ("documents", "document_files", "passages"):
+        assert await count(pool, table) == 0

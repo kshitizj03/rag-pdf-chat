@@ -1,0 +1,106 @@
+import re
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from psycopg.rows import dict_row
+from starlette.datastructures import UploadFile
+
+from app.limits import client_ip, record
+from app.visitors import current_visitor, visible_documents
+
+router = APIRouter()
+
+_COLUMNS = (
+    "id, filename, size_bytes, page_count, pages_done, status, error,"
+    " visitor_id IS NULL AS shared, delete_after"
+)
+
+
+async def _read_file(request: Request, max_bytes: int) -> tuple[str, bytes]:
+    """The name and content of the one file in the body, which is never read far past the limit."""
+    too_big = HTTPException(413, f"The file is larger than {max_bytes // (1024 * 1024)} MB.")
+    max_body = max_bytes + 64 * 1024  # room for the multipart wrapping
+    length = request.headers.get("content-length", "")
+    if length.isdecimal() and int(length) > max_body:
+        raise too_big
+    received = 0
+
+    async def receive():
+        nonlocal received
+        message = await request.receive()
+        received += len(message.get("body", b""))
+        if received > max_body:
+            raise too_big
+        return message
+
+    async with Request(request.scope, receive).form(max_files=1, max_fields=0) as form:
+        file = form.get("file")
+        if not isinstance(file, UploadFile):
+            raise HTTPException(400, "Send one PDF in the field named file.")
+        if file.size > max_bytes:
+            raise too_big
+        return file.filename, await file.read()
+
+
+def _label(filename: str) -> str:
+    """The name is only shown to people, so keep no path and no control characters."""
+    name = re.split(r"[/\\]", filename)[-1]
+    return "".join(c for c in name if c.isprintable())[:200] or "document.pdf"
+
+
+@router.get("/api/documents")
+async def list_documents(request: Request, visitor_id: int = Depends(current_visitor)):
+    async with request.app.state.pool.connection() as conn:
+        ids = await visible_documents(conn, visitor_id)
+        cursor = await conn.cursor(row_factory=dict_row).execute(
+            f"SELECT {_COLUMNS} FROM documents WHERE id = ANY(%s)"
+            " ORDER BY visitor_id IS NOT NULL, created_at DESC",
+            [ids],
+        )
+        return await cursor.fetchall()
+
+
+@router.post("/api/documents", status_code=202)
+async def upload_document(request: Request, visitor_id: int = Depends(current_visitor)):
+    settings = request.app.state.settings
+    filename, content = await _read_file(request, settings.max_upload_mb * 1024 * 1024)
+    if not content.startswith(b"%PDF"):
+        raise HTTPException(400, "This file is not a PDF.")
+    async with request.app.state.pool.connection() as conn, conn.transaction():
+        await record(
+            conn,
+            "upload",
+            visitor_id,
+            client_ip(request, settings),
+            settings.uploads_per_visitor,
+            settings.uploads_per_ip,
+            settings.uploads_per_day,
+            salt=settings.ip_salt,
+        )
+        cursor = await conn.cursor(row_factory=dict_row).execute(
+            "INSERT INTO documents (visitor_id, filename, size_bytes, delete_after)"
+            " VALUES (%s, %s, %s, now() + make_interval(hours => %s))"
+            f" RETURNING {_COLUMNS}",
+            [visitor_id, _label(filename), len(content), settings.upload_ttl_hours],
+        )
+        document = await cursor.fetchone()
+        await conn.execute(
+            "INSERT INTO document_files (document_id, content) VALUES (%s, %s)",
+            [document["id"], content],
+        )
+    return document
+
+
+@router.delete("/api/documents/{document_id}", status_code=204)
+async def delete_document(
+    document_id: UUID, request: Request, visitor_id: int = Depends(current_visitor)
+):
+    async with request.app.state.pool.connection() as conn:
+        ids = await visible_documents(conn, visitor_id, only=[document_id])
+        cursor = await conn.execute(
+            # visible includes shared documents, which nobody may delete
+            "DELETE FROM documents WHERE id = ANY(%s) AND visitor_id = %s",
+            [ids, visitor_id],
+        )
+    if cursor.rowcount == 0:
+        raise HTTPException(404, "No such document.")
