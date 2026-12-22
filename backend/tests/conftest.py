@@ -1,5 +1,8 @@
 import os
+import subprocess
+import sys
 from contextlib import AsyncExitStack
+from pathlib import Path
 from uuid import uuid4
 
 import httpx
@@ -92,3 +95,26 @@ def make_document(pool):
             return (await cursor.fetchone())[0]
 
     return make
+
+
+@pytest.fixture
+def fake_ai():
+    """`fake_ai(delay=0, fail_after=None)` starts one in a new process, returns its base URL."""
+    processes = []
+
+    def start(delay=0, fail_after=None):
+        command = [sys.executable, "-m", "tests.fake_ai", "--delay", str(delay)]
+        if fail_after is not None:
+            command += ["--fail-after", str(fail_after)]
+        process = subprocess.Popen(
+            command, cwd=Path(__file__).parent.parent, stdout=subprocess.PIPE, text=True
+        )
+        processes.append(process)
+        ready = process.stdout.readline().split()  # blocks until it listens, empty if it died
+        assert ready[:1] == ["ready"], "fake_ai did not start"
+        return f"http://127.0.0.1:{ready[1]}/client/v4"
+
+    yield start
+    for process in processes:
+        process.kill()
+        process.communicate()
