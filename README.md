@@ -8,7 +8,7 @@ database. The plan is in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## What works today
 
-- An API for anonymous visitors to upload, list and delete PDFs, with daily upload limits (switched off in Docker Compose).
+- An API for anonymous visitors to upload, list and delete PDFs, with daily limits (switched off in Docker Compose).
   Other visitors can't see your uploads, and they expire after 24 hours.
 - A job queue in Postgres and a worker that reads each PDF, splits it into passages that never cross a page, and stores
   them with their embeddings, showing progress after every 10 pages.
@@ -42,7 +42,7 @@ docker compose up -d worker
 You need Docker. No API key: embeddings are computed on your machine, and the first upload downloads the model.
 
 ```bash
-git clone https://github.com/kshitizj03/rag-pdf-chat
+git clone -b v2 https://github.com/kshitizj03/rag-pdf-chat
 cd rag-pdf-chat
 docker compose up --build -d
 ```

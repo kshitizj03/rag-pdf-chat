@@ -95,7 +95,7 @@ On the live site both run in one small container.
 | `documents` | owner (`NULL` = shared demo filing), filename, size, page count, `status` (queued, processing, ready, failed), pages done, attempts, lease token, lease expiry, error, delete-after time |
 | `document_files` | the PDF bytes |
 | `passages` | document, page number, position on the page, header, text, 384-dim vector, full-text index column. Unique on (document, page, position) |
-| `usage_events` | visitor, salted IP hash, kind (upload, question or model call), time. Used for limits, deleted after a day |
+| `usage_events` | visitor, salted IP hash, kind (new visitor, upload, question or model call), time. Used for limits, deleted after a day |
 
 There is **no approximate vector index at first**. Each search is filtered to a few documents, and an exact scan
 is both fast and exact at that size. The benchmark database will show at what size this stops being true, and that
@@ -113,8 +113,11 @@ upgrade if that cap has to grow.
 4. If the worker dies, the lease runs out and another worker continues from `pages done`.
 5. Every write checks the lease token, so a worker that was only slow cannot write after losing its claim.
 6. After 3 failed attempts the document is marked failed with a readable reason. Password-protected files, files
-   over 300 pages and files with no text fail straight away, without retries. So do files with more than 3,000
+   over 300 pages and files with no text fail straight away, without retries. So do files with more than 1,000
    passages, or more than 300,000 characters in one batch of 10 pages ("This PDF has too much text.").
+7. If the model provider refuses or can't be reached, the document waits 15 minutes and keeps its attempts. The worker then
+   claims nothing until a one-word test call succeeds, tried every 15 minutes, because each claim downloads the whole file
+   from the database.
 
 The browser polls the document's status every 2 seconds and shows pages done.
 
@@ -205,7 +208,7 @@ chat. Keyboard use, focus and contrast meet WCAG AA, and markings never rely on 
 | `GET` | `/api/documents/{id}/pages/{n}.png` | page image, cached by the browser |
 | `POST` | `/api/documents/{id}/pages/{n}/boxes` | where the pieces of a quote are on that page |
 | `POST` | `/api/questions` | event stream: `token`, `citation`, `trace`, then `done` or `error` |
-| `GET` | `/api/health` | checks the database |
+| `GET` | `/api/health` | checks the database, `503` if it doesn't answer within 4 seconds |
 
 ## Safety and limits
 
@@ -214,8 +217,13 @@ chat. Keyboard use, focus and contrast meet WCAG AA, and markings never rely on 
   requests from the site's own address, and a strict content security policy guards the stored token. Someone else's document returns `404`, the same as one that doesn't exist.
 - **Limits, checked in Postgres** (all are settings): 20 questions and 2 uploads a day per visitor, 40 questions and 4
   uploads a day per IP, and for the whole site 100 model calls and 10 uploads a day. A follow-up question counts as two
-  model calls. When a site-wide limit is hit, or the model provider refuses a request, the demo says so and offers recorded
+  model calls. An IP can also create 50 new visitors a day. That one has no site-wide limit, because a single person could use it
+  up and lock everyone out. When a site-wide limit is hit, or the model provider refuses a request, the demo says so and offers recorded
   sample answers, labelled as recorded and shipped with the app.
+- **Half-sent uploads:** the first megabyte of an upload stays in memory. So an upload has 120 seconds to arrive, and the live
+  site serves fewer than 50 connections at once and answers the others with `503`. Tested in a 512 MB container with 400
+  connections that each sent 1 MB and stopped: memory rose from 95 to at most 179 MB, and the API answered normally again after
+  2 minutes. Without the two limits the container was killed.
 - **Deletion:** an upload becomes unreachable after 24 hours, or at once when the visitor removes it. An expired file is
   erased by a cleanup job. A visitor not seen for 30 days is forgotten.
 - **Notice next to the upload button:** use public documents only, passages are sent to Cloudflare to be processed, and when
@@ -292,12 +300,32 @@ Everything is on a free plan with no payment card, and stops at its limit instea
 | Part | Service | Free limit that matters | At the limit |
 |---|---|---|---|
 | React app, recorded answers, page images of the demo filings | Cloudflare static files | None that a demo would reach | n/a |
-| API and worker | Render free web service (a tenth of a CPU, 512 MB) | 750 hours a month, which is more than a full month. Sleeps after 15 idle minutes | Suspended until next month |
-| Database | Neon Free, with pgvector | 1 GB stored, 5 GB of outgoing data a month | Suspended until next month |
+| API and worker | Render free web service (a tenth of a CPU, 512 MB) | 750 hours a month, which is more than a full month. 5 GB of outgoing data a month, and data sent to the database and to other APIs counts. Sleeps after 15 idle minutes | All free services on the account are suspended until next month |
+| Database | Neon Free, with pgvector | 1 GB stored, 5 GB of outgoing data a month, 100 compute-hours a month (400 hours at the smallest size, 0.25). Sleeps after 5 idle minutes | Suspended until next month |
 | Models | Cloudflare Workers AI | 10,000 "neurons" a day | Requests fail until the next day, and the demo shows recorded answers |
+
+**What uses them up.** An upload leaves Render once as a file on its way to the database, and once more as passages, vectors and
+the text sent to the model. For the largest allowed upload (10 MB, 1,000 passages) that is about 16 MB, so 10 of them every day come close to
+5 GB a month. Neon sends the file back out when the worker reads it, about 3 GB a month at the same rate. The worker asks the database for work
+every 2 seconds, so the database stays awake as long as the container does, and a container that never sleeps would use up the 400 hours in
+17 days.
 
 **Not on Vercel, on purpose.** Vercel can pause every project on an account when one goes over its free limits, and other projects live
 on that account. The Render account holds nothing else, so the worst case is that this demo goes to sleep.
+
+**Settings on the live site**
+
+| Setting | Value |
+|---|---|
+| Start command | `./start.sh`, which runs the API and the worker. The image's own command runs only the API |
+| `DATABASE_URL` | Neon's direct connection string, not the pooled one |
+| `IP_SALT` | A random secret. With the default, the stored address hashes can be reversed |
+| `CLIENT_IP_HEADER` | `cf-connecting-ip` |
+| `SITE_ORIGIN` | The address of the site, which is the only one the API accepts browser requests from |
+| `MAX_UPLOAD_MB` | `10` |
+| `EMBED_BACKEND` | `cloudflare`, with `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` |
+
+`/api/health` must not be set as Render's health check, because it would keep the database awake.
 
 **Waking up.** A small test app on Render took 12.6 seconds to answer after sleeping. The full app took 12 to 18 seconds from container start to its first answer
 on a development machine limited to a tenth of a CPU, so on Render expect that on top of its own start. The site itself loads at once, because it is static, and the
@@ -334,8 +362,8 @@ Idle memory was 128 to 131 MB (about 43 MB of it page cache), and the peak with 
 takes about 2 minutes.
 
 **How far the models go (estimate).** With 10 passages in the prompt, a question costs about 40 to 100 neurons depending on the model, so
-100 to 200 questions a day. Preparing a 300-page upload costs about 400. The site-wide limits above are set from this and will be
-corrected with real measurements before launch.
+100 to 200 questions a day. Preparing a 300-page upload costs about 400, and one at the limit of 1,000 passages about 940. The
+site-wide limits above are set from this and will be corrected with real measurements before launch.
 
 **Why the models don't run inside the app.** Also tested, with a full CPU and 2 GB: embedding took 0.25 seconds per passage, reranking
 20 passages took 2.3 seconds even with a smaller reranker, and memory reached 482 MB. A tenth of a CPU would be about ten times slower.
@@ -356,7 +384,10 @@ Each step ends with something that works and is merged. The live link comes thir
    streaming, Neon, and embedding, reranking and chat on Workers AI, called from Render. If one fails, this document changes before anything is built on it.
 1. **Foundation:** tag v1, new database, upload, worker, crash tests, CI.
 2. **Ask and cite:** passages, merged search, checked citations, page highlights, the new screen.
-3. **Launch:** limits, load test, deployment, daily check. The project can be shown from here on.
+3. **Launch:** limits, load test, deployment, daily check. The project can be shown from here on. Before it goes live:
+   - The worker polls rarely when idle and is woken by an upload, so that the database can sleep.
+   - Uploads and questions share one daily model budget.
+   - Accepted risk: a determined visitor can still keep the database awake.
 4. **Search benchmark:** part 1, the reranker, and final defaults.
 5. **Answer benchmark:** part 2, then a README with final numbers.
 
