@@ -19,7 +19,7 @@ sentence highlighted on the page of the filing, all without uploading anything o
 1. Citations that can be checked: exact page, exact words, highlighted. Unsupported claims are visibly marked.
 2. Search quality measured step by step on a public benchmark, including steps that turn out not to help.
 3. Uploads that survive a crashed worker, with no lost or duplicated passages, proven by a test.
-4. A live public demo that costs cents in normal use and has a hard ceiling if someone abuses it.
+4. A live public demo that costs nothing and needs no payment card. When a free limit is reached it stops; it never bills.
 5. A stranger can run it with `docker compose up` and one API key.
 
 ### Non-goals
@@ -31,6 +31,7 @@ saved chat history, teams and sharing.
 
 - The README claims something the code doesn't do. That was v1's main problem.
 - It needs so many services that it never gets deployed.
+- It uses any service that needs a card or can charge money.
 - A benchmark number can't be reproduced from the repo.
 
 ## What is wrong with v1
@@ -70,8 +71,8 @@ Browser ──► FastAPI (serves the React app and the API)
             Worker: claim ─► read pages ─► split ─► embed ─► save, page by page
 ```
 
-One Docker image with two commands, `api` and `worker`. Compose runs them separately. A small host can run
-both in one container.
+Locally, Compose runs the API and one or more workers as separate processes. The free host has no background processes, so
+there the same worker code runs inside a request (see [Processing an upload](#processing-an-upload)).
 
 ### Technology
 
@@ -79,9 +80,10 @@ both in one container.
 |---|---|---|
 | API and worker | Python 3.12, FastAPI, psycopg 3 (async pool), plain SQL, numbered `.sql` migrations | Same language as v1. The SQL is the interesting part, so no ORM |
 | Database | Postgres with pgvector | See above |
-| Embeddings | `bge-small-en-v1.5` (384 dimensions) run locally through `fastembed` | No quota, no cost, and anyone can reproduce the benchmark |
-| Reranker | `ms-marco-MiniLM-L-6-v2`, also through `fastembed` | Apache-2.0, 80 MB, no new dependency |
-| Answer model | Any OpenAI-compatible endpoint. Default: Gemini `gemini-3.5-flash-lite` | The base URL, key and model name are settings, so the next model shutdown is a config change |
+| Embeddings | `bge-small-en-v1.5` (384 dimensions) | Small, open (MIT), and available both as a download and on Cloudflare's free allowance |
+| Reranker | `bge-reranker-base` | Same reasons |
+| Where those two run | On the machine itself (`fastembed`) for local use, tests and the benchmark. On Cloudflare Workers AI for the live site | The benchmark needs no key or quota, and the live app stays small enough for free hosting. A test compares both on the same passages, and no benchmark number is published unless they match |
+| Answer model | Any OpenAI-compatible endpoint. Default: an open model on Cloudflare Workers AI | The base URL, key and model name are settings, so the next model shutdown is a config change |
 | PDF | PyMuPDF (already used) | Reads text, renders pages and finds the box around a quote. It is AGPL-3.0, so this repo stays public and uses AGPL-3.0 as its licence |
 | Frontend | React, Vite, Tailwind (already used) | Rewritten where citations need it |
 
@@ -102,8 +104,8 @@ upgrade if that cap has to grow.
 
 ### Processing an upload
 
-1. The API checks the file (PDF signature, 20 MB, visitor's limits), stores it with `status = queued` and returns
-   at once.
+1. The API checks the file (PDF signature, size, visitor's limits), stores it with `status = queued` and returns
+   at once. The size limit is a setting: 20 MB locally, 4 MB on the live site because the host refuses larger requests.
 2. A worker claims one document with `FOR UPDATE SKIP LOCKED`, sets a random lease token and a 60-second lease,
    and renews the lease while it works.
 3. It reads the text, splits it and embeds it, one batch of pages at a time. Each batch is saved in one
@@ -114,6 +116,11 @@ upgrade if that cap has to grow.
    over 300 pages and files with no text fail straight away, without retries.
 
 The browser polls the document's status every 2 seconds and shows pages done.
+
+**On the live site** there is no always-on worker. After an upload, the page sends a "work" request, which runs steps 2 to 5 for up to
+4 minutes. If the visitor closes the tab or the host stops the request, the lease runs out and the next work request
+continues from `pages done`. A daily job picks up anything left over. The code is the same as the local worker's; only what starts
+it differs.
 
 ### Splitting text into passages
 
@@ -138,8 +145,8 @@ For a follow-up question ("and the year before?"), one short model call first re
 question using the last few messages. First questions skip this call.
 
 **A step stays on by default only if the benchmark shows it helps** (exact rule under [Benchmark](#benchmark)) **and
-search stays under 1 second** (median, one user, a container limited to 1 CPU and 2 GB). Steps that fail either test are
-switched off and reported anyway.
+search stays under 1.5 seconds** (median, one user, on the live site). Steps that fail either test are switched off and
+reported anyway.
 
 ### Answers and citations
 
@@ -197,20 +204,22 @@ chat. Keyboard use, focus and contrast meet WCAG AA, and markings never rely on 
 | `DELETE` | `/api/documents/{id}` | own documents only |
 | `GET` | `/api/documents/{id}/pages/{n}.png` | page image, cached by the browser |
 | `POST` | `/api/documents/{id}/pages/{n}/boxes` | where the pieces of a quote are on that page |
+| `POST` | `/api/work` | live site only: process this visitor's queued uploads for up to 4 minutes |
 | `POST` | `/api/questions` | event stream: `token`, `citation`, `trace`, then `done` or `error` |
-| `GET` | `/api/health` | checks the database, reports running hours this month |
+| `GET` | `/api/health` | checks the database |
 
 ## Safety and limits
 
 - **Visitors:** the server issues a random 256-bit token in an `HttpOnly`, `Secure`, `SameSite=Lax` cookie and
   stores only its hash. Someone else's document returns `404`, the same as one that doesn't exist.
-- **Limits, checked in Postgres** (all are settings): 20 questions and 3 uploads a day per visitor, 40 questions and 6
-  uploads a day per IP, and for the whole site 200 model calls and 100 MB of uploads a day. A follow-up question counts as two
-  model calls. When a site-wide limit is hit, the demo says so and offers recorded sample answers, labelled as recorded and
-  shipped with the app.
+- **Limits, checked in Postgres** (all are settings): 20 questions and 2 uploads a day per visitor, 40 questions and 4
+  uploads a day per IP, and for the whole site 100 model calls and 10 uploads a day. A follow-up question counts as two
+  model calls. When a site-wide limit is hit, or the model provider refuses a request, the demo says so and offers recorded
+  sample answers, labelled as recorded and shipped with the app.
 - **Deletion:** an upload becomes unreachable after 24 hours, or at once when the visitor removes it. An expired file is
-  erased at the next cleanup, which runs whenever the app is awake and at least once a day.
-- **Notice next to the upload button:** use public documents only, since passages are sent to the model provider, and when files are deleted.
+  erased by a daily cleanup job.
+- **Notice next to the upload button:** use public documents only, passages are sent to Cloudflare to be processed, and when
+  files are deleted. Cloudflare states that it doesn't train on or keep this content.
 - **Untrusted PDFs:** a PDF is only ever opened in a separate process with a time limit, both when a worker reads it and
   when a page is drawn. A file that hangs or crashes the reader can't take the API down. Text in a PDF may try to instruct
   the model, so the model has no tools, and its output is rendered without raw HTML, images or links.
@@ -247,7 +256,7 @@ proof page ranks, and the time taken.
 | F | E + reranker |
 
 A passage in run A is credited with every page it touches, which favours it. Whether the page *shown to the user* is right is a
-separate measure. Run A uses the new local embedding model and its tokenizer, so it is v1's splitting, not v1 itself.
+separate measure. Run A uses the new embedding model and its tokenizer, so it is v1's splitting, not v1 itself.
 
 **Part 2: answers.** Three runs: A's search, the best search, and the correct pages handed over directly. The third
 separates search mistakes from answer mistakes. Measures:
@@ -255,8 +264,9 @@ separates search mistakes from answer mistakes. Measures:
   50 answers by hand without seeing the judge's verdict, and the agreement between the two is published.
 - **Citations:** share of quotes found, share on a proof page, and, on the same 50 answers, whether the quote supports the claim.
 
-The benchmark runs on the author's own free quota (about 500 calls a day in earlier use), so runs save after every question and can
-resume the next day.
+The answering model is the one the live site uses, so the published numbers describe the demo. It is picked by a small trial of the free
+models on the tuning questions. Runs stay inside the daily free allowance, so they save after every question and resume the next
+day.
 
 **In CI:** a small search test on PDFs made for this repo, which fails if a proof page drops out of the top 5.
 
@@ -268,29 +278,35 @@ resume the next day.
 | A slow worker can't overwrite | Test: let its lease expire, let another worker finish, then let the first one try to write |
 | Visitors can't see each other's documents | Test: every document and question route with a second visitor's cookie |
 | Limits work | Test: request number limit + 1 is refused, including when requests arrive together |
-| Many users at once | Load script with a fake 3-second model at 1, 10 and 50 users: time to first word and total time, v1 against v2. Both run in a container limited to 1 CPU and 2 GB, like the live host. *Target: 10 simultaneous answers in under 10 seconds, where v1 took 12 seconds for 4* |
+| Many users at once | Load script with a fake 3-second model at 1, 10 and 50 users: time to first word and total time, v1 against v2. Both run in a container limited to 1 CPU and 2 GB, the same as one instance on the live host. *Target: 10 simultaneous answers in under 5 seconds, where v1 took 12 seconds for 4* |
 | The demo works | After each deploy and once a day: ask one question on the live site and require a checked citation |
 
-Tests run against a real Postgres, with a fake model server. CI runs linting, tests and the build on every push.
+Tests run against a real Postgres, with a fake model server and no API keys. CI runs linting, tests and the build on every push.
 
 ## Hosting
 
-- **Database:** Neon's free plan (1 GB, pgvector included, sleeps after 5 minutes idle). It allows 5 GB of outgoing data a month, so
-  the demo filings' PDFs ship with the app, and an uploaded PDF is read from the database once and then kept on local disk.
-- **App:** Google Cloud Run, one container running API and worker, 1 CPU and 2 GB of memory, at most one instance, scaling to
-  zero, with CPU available for the container's whole life so the worker isn't paused between requests. The free allowance is
-  450,000 GB-seconds a month, about 62 hours of running time. The first visit after a quiet period will be slow, and the
-  page shows that it is waking up.
-- **Model:** paid Gemini with prepaid credit and auto-reload off. Google's terms don't allow the free tier for apps offered to people in
-  the EU, UK or Switzerland. Paid use also means prompts aren't used to improve Google's products. A question costs roughly a quarter of a
-  cent, so the $5 minimum covers about 2,000. Development and the benchmark stay on the free tier.
-- **Cost ceiling:** when the credit runs out, Gemini stops and the demo falls back to recorded answers. The daily check reads the running
-  hours and switches the app off for the month above 100 hours, which caps Cloud Run at about $5. Without that switch, someone
-  keeping the app awake all month would cost about $52.
-- **Ruled out:** Render's free plan (512 MB and a tenth of a CPU is too small for local models) and Hugging Face
-  Docker Spaces (now needs a paid plan).
+Everything is on a free plan that stops at its limit instead of charging. Limits were checked on 2026-12-22.
 
-Nothing except the deploy step depends on the host, so this can change late.
+| Part | Service | Free limit that matters | At the limit |
+|---|---|---|---|
+| App | Vercel Hobby (Python function, 1 CPU, 2 GB) | 4 CPU-hours a month, 300 seconds per request, 500 MB app size, 4.5 MB per upload | Paused |
+| Database | Neon Free, with pgvector | 1 GB stored, 5 GB of outgoing data a month | Suspended until the next month |
+| Models | Cloudflare Workers AI | 10,000 "neurons" a day | Requests fail until the next day, and the demo shows recorded answers |
+
+**How far that goes (estimate).** With 10 passages in the prompt, a question costs about 40 to 100 neurons depending on the model, so
+100 to 200 questions a day. Preparing a 300-page upload costs about 400. The site-wide limits above are set from this and will be
+corrected with real measurements before launch.
+
+**Why the models don't run inside the app.** Tested on 2026-12-22 in a container with 1 CPU: the app with its models came to 569 MB
+against the 500 MB limit, embedding took 0.25 seconds per passage, and reranking 20 passages took 2.3 seconds even with a smaller
+reranker. One large upload would use about 2 minutes of the 4 CPU-hours.
+
+**Things to know**
+- If the Vercel account goes over its limits, Vercel can pause every project on that account, not just this one. The app mostly waits on
+  other services and uses little CPU, and the site-wide limits keep it well below, but usage should be checked after launch.
+- The demo filings' PDFs ship with the app and their page images are cached by the CDN, which keeps database traffic low.
+- **Ruled out:** Google Cloud Run and paid Gemini (both need a card), Gemini's free tier (its terms don't allow it for apps offered to people in
+  the EU, UK or Switzerland), Render's free plan (512 MB and a tenth of a CPU), and Hugging Face Docker Spaces (now needs a paid plan).
 
 The demo ships with 5 filings from the benchmark's list, already processed, and sample questions written for this project.
 
@@ -298,6 +314,8 @@ The demo ships with 5 filings from the benchmark's list, already processed, and 
 
 Each step ends with something that works and is merged. The live link comes third so that it exists early.
 
+0. **Hosting check:** a throwaway deployment that proves the risky parts work on the free plans: PyMuPDF in a child process,
+   streaming, Neon, and embedding, reranking and chat on Workers AI. If one fails, this document changes before anything is built on it.
 1. **Foundation:** tag v1, new database, upload, worker, crash tests, CI.
 2. **Ask and cite:** passages, merged search, checked citations, page highlights, the new screen.
 3. **Launch:** limits, load test, deployment, daily check. The project can be shown from here on.
