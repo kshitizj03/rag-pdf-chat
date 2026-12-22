@@ -32,3 +32,12 @@ async def test_failed_migration_applies_nothing(empty_pool, tmp_path, monkeypatc
     async with empty_pool.connection() as conn:
         cursor = await conn.execute("SELECT to_regclass('first'), to_regclass('schema_migrations')")
         assert await cursor.fetchone() == (None, None)
+
+
+async def test_no_statement_stays_prepared_on_the_server(pool):
+    # a transaction pooler may hand the next transaction to a backend that never saw it
+    async with pool.connection() as conn:
+        await conn.execute("CREATE TEMP TABLE t (n int)")
+        await conn.cursor().executemany("INSERT INTO t VALUES (%s)", [[1], [2]])
+        cursor = await conn.execute("SELECT count(*) FROM pg_prepared_statements")
+        assert await cursor.fetchone() == (0,)

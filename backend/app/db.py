@@ -22,6 +22,8 @@ def open_pool(url: str) -> AsyncConnectionPool:
         url,
         min_size=1,
         max_size=5,
+        # a transaction pooler may run each transaction on another backend, so prepare nothing
+        kwargs={"prepare_threshold": None},
         configure=_register_vector,
         # a database that sleeps when idle drops connections while this process stays up
         check=AsyncConnectionPool.check_connection,

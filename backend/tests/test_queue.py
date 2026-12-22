@@ -3,6 +3,7 @@ import asyncio
 import psycopg
 import pytest
 
+from app import queue
 from app.passages import Passage
 
 
@@ -11,8 +12,6 @@ def batch(page=1, vector=None):
 
 
 async def claim(pool):
-    from app import queue
-
     return await queue.claim(pool, lease_seconds=60, max_attempts=3)
 
 
@@ -81,13 +80,14 @@ async def test_claim_skips_rows_locked_by_others(pool, make_document):
     assert lease.document_id == free
 
 
-async def test_claims_at_once_with_an_exhausted_document(pool, make_document):
-    exhausted = await make_document(status="queued")
+async def test_claims_at_once_with_exhausted_documents(pool, make_document):
+    for _ in range(5):
+        await make_document(status="queued")
     await sql(pool, "UPDATE documents SET attempts = 3")
     await all_connections(pool)
 
-    assert await asyncio.gather(claim(pool), claim(pool)) == [None, None]
-    assert (await state(pool, exhausted))[0] == "failed"
+    assert await asyncio.gather(*(claim(pool) for _ in range(5))) == [None] * 5
+    assert await sql(pool, "SELECT DISTINCT status FROM documents") == [("failed",)]
 
 
 async def test_expired_document_is_never_claimed(pool, visitor, make_document):
@@ -98,8 +98,6 @@ async def test_expired_document_is_never_claimed(pool, visitor, make_document):
 
 
 async def test_expired_lease_is_claimed_again(pool, make_document):
-    from app import queue
-
     await make_document(status="queued")
     first = await claim(pool)
     await queue.save_batch(pool, first, batch(), 8, 20, 60)
@@ -114,8 +112,6 @@ async def test_expired_lease_is_claimed_again(pool, make_document):
 
 
 async def test_expired_lease_nobody_took_can_still_write(pool, make_document):
-    from app import queue
-
     await make_document(status="queued")
     lease = await claim(pool)
     await expire(pool, lease.document_id)
@@ -126,8 +122,6 @@ async def test_expired_lease_nobody_took_can_still_write(pool, make_document):
 
 
 async def assert_lost(pool, lease):
-    from app import queue
-
     for write in (
         queue.renew(pool, lease, 60),
         queue.save_batch(pool, lease, batch(page=9), 9, 20, 60),
@@ -140,8 +134,6 @@ async def assert_lost(pool, lease):
 
 
 async def test_slow_worker_cannot_write(pool, make_document):
-    from app import queue
-
     await make_document(status="queued")
     slow = await claim(pool)
     await expire(pool, slow.document_id)
@@ -159,8 +151,6 @@ async def test_slow_worker_cannot_write(pool, make_document):
 
 
 async def test_write_waits_for_a_claim_in_progress(pool, database_url, make_document):
-    from app import queue
-
     await make_document(status="queued")
     lease = await claim(pool)
     async with await psycopg.AsyncConnection.connect(database_url) as other:
@@ -184,8 +174,6 @@ async def test_deleted_document_is_lost(pool, make_document):
 
 
 async def test_batch_is_all_or_nothing(pool, make_document):
-    from app import queue
-
     await make_document(status="queued")
     lease = await claim(pool)
     before = await state(pool, lease.document_id)
@@ -198,18 +186,17 @@ async def test_batch_is_all_or_nothing(pool, make_document):
 
 
 async def test_saving_progress_resets_attempts(pool, make_document):
-    from app import queue
-
     await make_document(status="queued")
     lease = await claim(pool)
     await expire(pool, lease.document_id)
     lease = await claim(pool)
+    await expire(pool, lease.document_id)
 
     await queue.save_batch(pool, lease, [], 8, 20, 60)  # blank pages are progress too
 
-    status, pages_done, page_count, attempts, _, _, expires = await state(pool, lease.document_id)
+    status, pages_done, page_count, attempts, _, _, _ = await state(pool, lease.document_id)
     assert (status, pages_done, page_count, attempts) == ("processing", 8, 20, 0)
-    assert expires is not None
+    assert await claim(pool) is None  # saving renewed the lease
 
 
 async def test_three_attempts_without_progress_fail(pool, make_document):
@@ -226,8 +213,6 @@ async def test_three_attempts_without_progress_fail(pool, make_document):
 
 
 async def test_fail_keeps_the_passages(pool, make_document):
-    from app import queue
-
     await make_document(status="queued")
     lease = await claim(pool)
     await queue.save_batch(pool, lease, batch(), 1, 2, 60)
@@ -239,8 +224,6 @@ async def test_fail_keeps_the_passages(pool, make_document):
 
 
 async def test_retry_later_waits_and_can_skip_counting(pool, make_document):
-    from app import queue
-
     await make_document(status="queued")
     lease = await claim(pool)
 
@@ -259,8 +242,6 @@ async def test_retry_later_waits_and_can_skip_counting(pool, make_document):
 
 
 async def test_clean_up_deletes_expired_but_not_shared(pool, visitor, make_document):
-    from app import queue
-
     _, recent = await visitor()
     _, gone = await visitor()
     await sql(
