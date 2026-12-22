@@ -1,106 +1,83 @@
-# RAG Document Q&A
+# Ask your filings (v2, in progress)
 
-Ask questions about your PDF documents in plain English. Upload any document and get accurate, cited answers — powered by semantic search and Google Gemini.
+The goal: ask questions across company filings or your own PDFs, and get answers where every claim links to the
+highlighted passage it came from.
 
-> Built to explore production patterns in LLM systems: vector retrieval, streaming responses, session isolation, and grounded generation.
+**You can't ask questions yet.** v2 is a rebuild, and only the part underneath exists: getting a PDF safely into the
+database. The plan is in [docs/DESIGN.md](docs/DESIGN.md).
 
----
+## What works today
 
-## Architecture
+- An API for anonymous visitors to upload, list and delete PDFs, with daily upload limits (switched off in Docker Compose).
+  Other visitors can't see your uploads, and they expire after 24 hours.
+- A job queue in Postgres and a worker that reads each PDF, splits it into passages that never cross a page, and stores
+  them with their embeddings, showing progress page by page.
+- PDFs are only opened in a child process with a time limit and a memory limit, and nothing from their text is logged.
 
+## A worker can die halfway through
+
+Kill a worker in the middle of a PDF and another one carries on from the last saved batch of pages.
+
+Tried on 3M's 2018 annual report (160 pages) with two workers: the upload returned in 0.1 s, the working one was
+killed with `SIGKILL` after 60 pages, the other took over when the 60-second lease ran out, and the document was ready
+117 s after the upload. All 391 passages were identical to those from a fresh read of the PDF.
+
+To run it yourself, this kills real worker processes and compares the result with an undisturbed run:
+
+```bash
+docker compose run --rm --build test tests/test_crash.py -v
 ```
-UPLOAD FLOW
-─────────────────────────────────────────────────────────────
-PDF ──► PyMuPDF ──► Chunks (512 tok, 50 overlap) ──► Gemini Embeddings ──► ChromaDB
-                                                                               │
-                                                                    (keyed by session ID)
 
-QUERY FLOW
-─────────────────────────────────────────────────────────────
-User Question ──► Gemini Embeddings ──► Cosine Similarity Search ──► Top 5 Chunks
-                                                                           │
-                                                              ┌────────────▼────────────┐
-                                                              │      Gemini LLM          │
-                                                              │  + System Prompt         │
-                                                              │  + Conversation History  │
-                                                              │    (last 5 messages)     │
-                                                              └────────────┬────────────┘
-                                                                           │
-                                                              Streamed Answer + Citations
+Or by hand: start the app as below, upload a PDF of a hundred pages or more, and once `pages_done` is above 0:
+
+```bash
+docker compose kill worker
+docker compose up -d worker
 ```
 
----
+`pages_done` stays where it was until the dead worker's lease runs out (up to 60 s), then continues from there.
 
-## Features
+## Run it
 
-- **Semantic Search** — vector similarity retrieval via ChromaDB, not keyword matching
-- **Streaming Responses** — token-by-token generation via Server-Sent Events
-- **Source Citations** — every answer links back to the exact page and chunk it came from
-- **Conversation History** — sliding window of last 5 messages for context-aware follow-ups
-- **Multi-User Sessions** — UUID-based session isolation; each user's documents are namespaced separately
-- **Grounded Generation** — system prompt enforces answers only from retrieved context, eliminating hallucination
-- **Production Patterns** — rate limiting, structured logging, retry logic with exponential backoff
-
----
-
-## Tech Stack
-
-| Layer | Technology |
-|---|---|
-| Backend | Python, FastAPI |
-| Vector Store | ChromaDB |
-| LLM + Embeddings | Google Gemini API |
-| PDF Parsing | PyMuPDF |
-| Token Counting | tiktoken |
-| Frontend | React, Tailwind CSS, Vite |
-| Containerization | Docker, Docker Compose |
-
----
-
-## Getting Started
-
-### Prerequisites
-
-- Docker and Docker Compose
-- Google Gemini API key ([get one here](https://makersuite.google.com/app/apikey))
-
-### Run with Docker
+You need Docker. No API key: embeddings are computed on your machine, and the first upload downloads the model.
 
 ```bash
 git clone https://github.com/kshitizj03/rag-pdf-chat
-cd RAG
-
-cp .env.example .env
-# Add your GEMINI_API_KEY to .env
-
-docker compose up --build
+cd rag-pdf-chat
+docker compose up --build -d
 ```
 
-- Frontend: http://localhost:3000
-- Backend API: http://localhost:8000
+Then, once `curl http://localhost:8000/api/health` answers, upload a PDF of your own:
 
-### Local Development
-
-**Backend**
 ```bash
-cd backend
-python -m venv venv
-source venv/bin/activate
-pip install -r requirements.txt
-cp .env.example .env
-uvicorn main:app --reload --port 8000
+TOKEN=$(curl -s -X POST http://localhost:8000/api/visitors | cut -d'"' -f4)
+curl -s -H "Authorization: Bearer $TOKEN" -F file=@report.pdf http://localhost:8000/api/documents
+curl -s -H "Authorization: Bearer $TOKEN" http://localhost:8000/api/documents   # status and pages_done
 ```
 
-**Frontend**
-```bash
-cd frontend
-npm install
-cp .env.example .env
-npm run dev
+## How it is built
+
+```
+curl ──► FastAPI ──► Postgres (pgvector): PDF, job state, passages, vectors
+                          ▲
+             Worker: claim ─► read 10 pages ─► split ─► embed ─► save ─► next 10
+                        └── PDF child process
 ```
 
----
+- A worker claims a document with `FOR UPDATE SKIP LOCKED` and holds it under a lease that it keeps renewing.
+- Each batch of passages is saved in one transaction with the progress it stands for, and every write checks the lease,
+  so a worker that was only slow can't write after losing its claim.
+- Python 3.12, FastAPI, psycopg 3 and plain SQL. The embedding model is `bge-small-en-v1.5`, run locally or on
+  Cloudflare Workers AI ([.env.example](.env.example)).
 
-## License
+Tests run against a real Postgres with no API keys: `docker compose run --rm --build test`.
 
-MIT
+## The rest of the repo
+
+- `frontend/` is still v1's screen and does not work with the v2 API.
+- v1, the earlier chat-with-a-PDF app, is on the [`v1`](https://github.com/kshitizj03/rag-pdf-chat/tree/v1) branch
+  (tag `v1.0.0`).
+
+## Licence
+
+[AGPL-3.0](LICENSE), as required by PyMuPDF, which reads the PDFs.

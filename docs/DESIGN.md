@@ -113,7 +113,8 @@ upgrade if that cap has to grow.
 4. If the worker dies, the lease runs out and another worker continues from `pages done`.
 5. Every write checks the lease token, so a worker that was only slow cannot write after losing its claim.
 6. After 3 failed attempts the document is marked failed with a readable reason. Password-protected files, files
-   over 300 pages and files with no text fail straight away, without retries.
+   over 300 pages and files with no text fail straight away, without retries. So do files with more than 3,000
+   passages, or more than 300,000 characters in one batch of 10 pages ("This PDF has too much text.").
 
 The browser polls the document's status every 2 seconds and shows pages done.
 
@@ -223,6 +224,8 @@ chat. Keyboard use, focus and contrast meet WCAG AA, and markings never rely on 
   and when a page is drawn. If it runs over time, the child is killed and a new one started. A file that hangs or crashes the reader can't take the API down. Text in a PDF may try to instruct
   the model, so the model has no tools, and its output is rendered without raw HTML, images or links.
 - **Errors:** the visitor sees a plain message and a request ID. Details go only to the log.
+- **Logs:** nothing from a visitor's PDF reaches them, neither its text nor its file name. The worker logs an unexpected
+  error as its type and place only, because a database error message can quote a row.
 
 ## Benchmark
 
@@ -296,7 +299,8 @@ Everything is on a free plan with no payment card, and stops at its limit instea
 **Not on Vercel, on purpose.** Vercel can pause every project on an account when one goes over its free limits, and other projects live
 on that account. The Render account holds nothing else, so the worst case is that this demo goes to sleep.
 
-**Waking up.** A small test app on Render took 12.6 seconds to answer after sleeping. The full app loads more, so expect somewhat longer. The site itself loads at once, because it is static, and the
+**Waking up.** A small test app on Render took 12.6 seconds to answer after sleeping. The full app took 12 to 18 seconds from container start to its first answer
+on a development machine limited to a tenth of a CPU, so on Render expect that on top of its own start. The site itself loads at once, because it is static, and the
 recorded sample questions work straight away with highlighted pages. Meanwhile it wakes the API and says so. Live questions and uploads
 open when it is ready.
 
@@ -313,7 +317,21 @@ open when it is ready.
 
 Checked from a development machine, not from Render: Workers AI and local embeddings of the same 20 passages are identical (lowest cosine similarity
 1.00000), and reranking 20 passages took 0.35 to 0.48 seconds. In a container with a tenth of a CPU, reading 10 pages of real filings took 2.4 to 5.9
-seconds, so a 300-page upload is about 1 to 3 minutes of reading.
+seconds.
+
+**The whole app in the live shape, 2026-12-22.** The image built from `requirements.txt`, with `start.sh` running the API
+and the worker (the container exits if either does), on a development machine with a tenth of a CPU and 512 MB. A
+local fake stood in for Workers AI, so the real service's network time is not included.
+
+| Measured | 3M 2018 10-K (160 pages, 1.25 MB) | Coca-Cola 2021 10-K (183 pages, 9.8 MB) |
+|---|---|---|
+| Upload answered | 0.4 s | 1.1 to 1.3 s |
+| Ready | 57 s | 71 to 74 s |
+| Peak memory, of which page cache | 232 MB, 91 MB | 271 MB, 108 MB |
+
+Idle memory was 128 to 131 MB (about 43 MB of it page cache), and the peak with both files one after the other 277 MB.
+`/api/health` answered in 0.25 s (median) and 0.37 s at most while a file was processed. At this rate a 300-page upload
+takes about 2 minutes.
 
 **How far the models go (estimate).** With 10 passages in the prompt, a question costs about 40 to 100 neurons depending on the model, so
 100 to 200 questions a day. Preparing a 300-page upload costs about 400. The site-wide limits above are set from this and will be
