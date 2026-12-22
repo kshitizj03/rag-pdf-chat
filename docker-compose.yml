@@ -35,6 +35,10 @@ services:
     environment:
       DATABASE_URL: postgresql://postgres:postgres@db/postgres
       FASTEMBED_CACHE_PATH: /models
+      # not DATABASE_URL: the one in a developer's .env may be the live database
+      EMBED_BACKEND: ${EMBED_BACKEND:-local}
+      CLOUDFLARE_ACCOUNT_ID: ${CLOUDFLARE_ACCOUNT_ID:-}
+      CLOUDFLARE_API_TOKEN: ${CLOUDFLARE_API_TOKEN:-}
     volumes:
       - models:/models
     depends_on:
@@ -48,6 +52,7 @@ services:
       args:
         REQUIREMENTS: requirements-dev.txt
     entrypoint: ["python", "-m", "pytest"]
+    user: root  # it writes its caches into the mounted checkout, whoever owns that
     volumes:
       - ./backend:/app
     environment:
