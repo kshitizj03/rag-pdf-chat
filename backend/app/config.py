@@ -11,7 +11,7 @@ class Settings(BaseSettings):
     client_ip_header: str = ""  # empty means the socket address
     max_upload_mb: int = 20
     max_pages: int = 300
-    max_passages: int = 3000  # per document: one page can hold megabytes of text
+    max_passages: int = 3000  # per document, so that one upload can't fill the free database
     upload_ttl_hours: int = 24
     # daily upload limits, 0 means no limit
     uploads_per_visitor: int = 2

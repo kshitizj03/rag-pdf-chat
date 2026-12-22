@@ -51,6 +51,20 @@ def test_unstorable_characters_are_removed():
     assert _clean("a\0b\ud800c é") == "abc é"
 
 
+def test_text_in_parser_errors_is_not_printed(reader, pdf_file, capfd):
+    with pymupdf.open() as doc:
+        page = doc.new_page()
+        page.insert_text((72, 72), "real text")
+        contents = page.get_contents()[0]
+        unknown = b"".join(b"PatientJohnDoe%d\n" % n for n in range(100))
+        doc.update_stream(contents, doc.xref_stream(contents) + b"\n" + unknown)
+        path = pdf_file(doc.tobytes())
+    capfd.readouterr()
+    [text] = reader.read_pages(path, 0, 1)
+    assert text.strip() == "real text"
+    assert capfd.readouterr() == ("", "")  # the child inherits both from the worker
+
+
 def test_password_protected(reader, pdf_file):
     from app.pdf import BadPdf
 

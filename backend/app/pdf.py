@@ -40,6 +40,9 @@ def _serve(conn) -> None:
     resource.setrlimit(resource.RLIMIT_AS, (MEMORY_LIMIT_BYTES, MEMORY_LIMIT_BYTES))
     import pymupdf  # only the child pays for it
 
+    # they quote the document, and the child prints to the worker's log
+    pymupdf.TOOLS.mupdf_display_errors(False)
+    pymupdf.TOOLS.mupdf_display_warnings(False)
     try:
         conn.send("ready")
         while True:

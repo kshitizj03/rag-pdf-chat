@@ -87,6 +87,9 @@ async def test_killed_worker_loses_and_repeats_nothing(
     base_url = fake_ai(delay=0.3)
     worker_a = start_worker(base_url, **options)
     await wait_for(pool, f"pages_done >= {batches_before_kill * PAGES_PER_BATCH}", 20)
+    delay = random.uniform(0, 0.3)  # up to one batch, so that the kill can land anywhere in it
+    print(f"killed {delay:.3f} s after seeing the batch")
+    await asyncio.sleep(delay)
     start_worker(base_url, **options)
     worker_a.kill()
     assert worker_a.wait() == -signal.SIGKILL
@@ -100,7 +103,7 @@ async def test_killed_worker_loses_and_repeats_nothing(
     assert await fetch(pool, "SELECT pages_done, page_count FROM documents") == [(PAGES, PAGES)]
     # the second worker continued, it did not start again
     assert ids_at_kill <= {id for (id,) in await fetch(pool, "SELECT id FROM passages")}
-    log = capfd.readouterr().err
+    log = "".join(capfd.readouterr())  # stdout too
     assert "finished" in log
     assert not any(
         secret in log for secret in ("test-account", "test-token", "secret-name", "Item")

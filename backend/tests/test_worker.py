@@ -116,6 +116,7 @@ async def test_blank_pages_are_skipped_but_counted(pool, add_pdf, fake_ai, confi
 
 
 async def test_nul_characters_end_to_end(pool, add_pdf, fake_ai, configure, work):
+    # PyMuPDF turns this NUL into a space by itself, so _clean is covered in test_pdf.py
     with pymupdf.open() as doc:
         page = doc.new_page()
         page.insert_text((72, 72), "x")  # brings the font
@@ -294,6 +295,37 @@ async def test_stops_although_the_document_was_deleted(pool, add_pdf, fake_ai, c
     task.cancel()  # what SIGTERM does
 
     await asyncio.wait_for(task, 5)
+
+
+@pytest.mark.parametrize("claim_fails", [False, True])
+async def test_stops_during_a_claim(
+    pool, add_pdf, configure, running, monkeypatch, caplog, claim_fails
+):
+    committed, release = asyncio.Event(), asyncio.Event()
+
+    async def held(*args):
+        lease = await claim(*args)
+        committed.set()
+        await release.wait()
+        if claim_fails:
+            raise psycopg.OperationalError("connection lost")
+        return lease
+
+    monkeypatch.setattr(worker, "claim", held)
+    await add_pdf(make_pdf(["one"]))
+    task = running(configure(""))
+    await asyncio.wait_for(committed.wait(), 20)
+
+    task.cancel()  # what SIGTERM does
+    await asyncio.sleep(0)
+    release.set()
+
+    await asyncio.wait_for(task, 5)
+    if claim_fails:  # nobody knows the lease, so it has to run out
+        assert "OperationalError" in caplog.text
+    else:
+        assert await state(pool) == ("queued", 0, None, 0, None)
+        assert await claim(pool, 60, 3)
 
 
 async def test_database_errors_do_not_end_the_loop(

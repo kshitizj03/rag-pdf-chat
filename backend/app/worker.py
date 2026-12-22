@@ -131,6 +131,29 @@ async def _save_while_leased(
         task.result()
 
 
+async def _put_back(pool: AsyncConnectionPool, lease: Lease) -> None:
+    """For a worker that is stopping. An error must not replace the cancellation."""
+    try:
+        await retry_later(pool, lease, 0, count_attempt=False)
+        log.info("document %s postponed: the worker is stopping", lease.document_id)
+    except Exception as error:  # the lease will run out
+        log.warning("document %s not put back: %s", lease.document_id, _describe(error))
+
+
+async def _claim(pool: AsyncConnectionPool, settings: Settings) -> Lease | None:
+    """When cancelled, wait for the claim and undo it: it may have been committed already."""
+    call = asyncio.create_task(claim(pool, settings.lease_seconds, settings.max_attempts))
+    try:
+        return await asyncio.shield(call)
+    except asyncio.CancelledError:
+        await asyncio.wait({call})
+        if error := call.exception():
+            log.warning("worker: %s", _describe(error))
+        elif lease := call.result():
+            await _put_back(pool, lease)
+        raise
+
+
 async def process(
     pool: AsyncConnectionPool, lease: Lease, reader: PdfReader, settings: Settings
 ) -> None:
@@ -157,11 +180,7 @@ async def process(
     except LeaseLost:
         log.info("document %s was deleted or taken over", document_id)
     except asyncio.CancelledError:
-        try:
-            await retry_later(pool, lease, 0, count_attempt=False)
-            log.info("document %s postponed: the worker is stopping", document_id)
-        except Exception as error:  # must not replace the cancellation; the lease will run out
-            log.warning("document %s not put back: %s", document_id, _describe(error))
+        await _put_back(pool, lease)
         raise
 
 
@@ -186,7 +205,7 @@ async def run(settings: Settings) -> None:
                     if time.monotonic() >= next_clean_up:
                         next_clean_up = time.monotonic() + CLEAN_UP_SECONDS
                         await clean_up(pool)
-                    lease = await claim(pool, settings.lease_seconds, settings.max_attempts)
+                    lease = await _claim(pool, settings)
                     if lease:
                         await process(pool, lease, reader, settings)
                 except Exception as error:  # the database is away
