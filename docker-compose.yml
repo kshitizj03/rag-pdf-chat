@@ -46,6 +46,12 @@ services:
       db:
         condition: service_healthy
 
+  web:
+    build:
+      context: ./frontend
+    ports:
+      - "127.0.0.1:3000:8080"
+
   test:
     profiles: [test]
     build:

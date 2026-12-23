@@ -1,0 +1,133 @@
+import type { AnswerEvent } from "./answer";
+import { readEvents } from "./stream";
+
+export type Document = {
+  id: string;
+  filename: string;
+  size_bytes: number;
+  page_count: number | null;
+  pages_done: number;
+  status: "queued" | "processing" | "ready" | "failed";
+  error: string | null;
+  shared: boolean;
+  delete_after: string | null;
+};
+
+export type Turn = { question: string; answer: string };
+
+/** A highlight, as fractions of the page's width and height. */
+export type Box = [x0: number, y0: number, x1: number, y1: number];
+
+/** Its message is meant for the visitor. Status 0 means that the server could not be reached. */
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    detail: string,
+    readonly requestId?: string,
+  ) {
+    super(detail);
+  }
+}
+
+const API = import.meta.env.VITE_API_URL;
+const TOKEN = "visitor-token";
+
+export async function listDocuments(): Promise<Document[]> {
+  return (await request("/api/documents")).json();
+}
+
+export async function uploadDocument(file: File): Promise<Document> {
+  const body = new FormData();
+  body.append("file", file);
+  return (await request("/api/documents", { method: "POST", body })).json();
+}
+
+export async function deleteDocument(id: string): Promise<void> {
+  await request(`/api/documents/${id}`, { method: "DELETE" });
+}
+
+/** An object URL, which the caller has to revoke. */
+export async function pageImage(id: string, page: number): Promise<string> {
+  const response = await request(`/api/documents/${id}/pages/${page}.png`);
+  return URL.createObjectURL(await response.blob());
+}
+
+export async function boxes(id: string, page: number, pieces: string[]): Promise<Box[]> {
+  const response = await request(`/api/documents/${id}/pages/${page}/boxes`, post({ pieces }));
+  return (await response.json()).boxes;
+}
+
+/** Throws an ApiError if the question is refused, and an AbortError once `signal` is aborted. */
+export async function* ask({
+  question,
+  history,
+  documentIds,
+  signal,
+}: {
+  question: string;
+  history: Turn[];
+  documentIds: string[] | null;
+  signal: AbortSignal;
+}): AsyncGenerator<AnswerEvent> {
+  const body = { question, history, document_ids: documentIds };
+  const response = await request("/api/questions", { ...post(body), signal });
+  yield* readEvents(response.body as ReadableStream<Uint8Array>);
+}
+
+function post(body: unknown): RequestInit {
+  return {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  };
+}
+
+async function request(path: string, init: RequestInit = {}): Promise<Response> {
+  let token = localStorage.getItem(TOKEN) ?? (await newToken());
+  let response = await send(path, init, token);
+  if (response.status === 401) {
+    const current = localStorage.getItem(TOKEN);
+    // another request may have replaced the token in the meantime
+    token = current && current !== token ? current : await newToken();
+    response = await send(path, init, token);
+  }
+  return accepted(response);
+}
+
+let creating: Promise<string> | undefined;
+
+/** Requests at the same time share one, or an upload could belong to a token that is lost. */
+function newToken(): Promise<string> {
+  creating ??= send("/api/visitors", { method: "POST" })
+    .then(accepted)
+    .then((response) => response.json())
+    .then(({ token }: { token: string }) => {
+      localStorage.setItem(TOKEN, token);
+      return token;
+    })
+    .finally(() => {
+      creating = undefined;
+    });
+  return creating;
+}
+
+async function send(path: string, init: RequestInit, token?: string): Promise<Response> {
+  const headers = new Headers(init.headers);
+  if (token) headers.set("Authorization", `Bearer ${token}`);
+  try {
+    return await fetch(API + path, { ...init, headers });
+  } catch (error) {
+    if ((error as Error).name === "AbortError") throw error;
+    throw new ApiError(0, "The server can't be reached. Try again in a moment.");
+  }
+}
+
+async function accepted(response: Response): Promise<Response> {
+  if (response.ok) return response;
+  const body = await response.json().catch(() => null); // a proxy's error page isn't JSON
+  throw new ApiError(
+    response.status,
+    body?.detail ?? "Something went wrong. Try again in a moment.",
+    body?.request_id,
+  );
+}
