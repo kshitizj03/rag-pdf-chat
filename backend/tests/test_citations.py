@@ -144,14 +144,6 @@ Corporate and Unallocated                                5,551         425      
     ]
 
 
-def test_locate_without_a_line_limit():
-    from app.citations import locate
-
-    text = "Net sales\n1\n2\n3\n32,765"
-    assert locate(["Net sales", "32,765"], text) is None
-    assert locate(["Net sales", "32,765"], text, None) == [(0, 9), (16, 22)]
-
-
 def test_a_quote_has_limits():
     from app.citations import locate
 
@@ -821,17 +813,15 @@ def test_random_pieces_change_nothing():
     [
         "Net income 1,577\nNet income 310",
         "Net income 1,577\nTaxes 42\nNet income 310",
-        # too far apart for the first search, so only the second one finds anything
-        "Net income 1,577\na\nb\nc\nNet income\nd\ne\n310",
     ],
-    ids=["next row", "one row between", "without a line limit"],
+    ids=["next row", "one row between"],
 )
 def test_the_label_nearest_to_the_figure_is_taken(text):
     from app.citations import locate
 
     pieces = ["Net income", "310"]
 
-    spans = locate(pieces, text) or locate(pieces, text, max_skipped_lines=None)
+    spans = locate(pieces, text)
 
     assert [text[a:b] for a, b in spans] == pieces
     assert spans[0][0] == text.rindex("Net income")

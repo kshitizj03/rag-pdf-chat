@@ -14,6 +14,7 @@ from app.search import Hit
 
 MAX_PIECES = 10
 MAX_QUOTE = 600
+MAX_SKIPPED_LINES = 1  # between two pieces of a quote
 MAX_MARKER = 700
 MAX_SUM = 100
 MAX_SUMS = 40  # tries in one sentence, each of which reads the sentence again
@@ -108,22 +109,18 @@ def split_quote(quote: str) -> list[str]:
     return [piece.strip() for piece in pieces if piece.strip()]
 
 
-def locate(
-    pieces: list[str], text: str, max_skipped_lines: int | None = 1
-) -> list[tuple[int, int]] | None:
+def locate(pieces: list[str], text: str) -> list[tuple[int, int]] | None:
     """Where the pieces stand in the text, in order, or None if one is missing."""
     if len(pieces) > MAX_PIECES or sum(map(len, pieces)) > MAX_QUOTE:
         return None
-    spans = _locate(pieces, text, max_skipped_lines)
+    spans = _locate(pieces, text)
     if spans is None and pieces and pieces[-1].endswith((".", ",")):
         # the answer's own punctuation often ends up inside the quote
-        spans = _locate([*pieces[:-1], pieces[-1].rstrip(".,")], text, max_skipped_lines)
+        spans = _locate([*pieces[:-1], pieces[-1].rstrip(".,")], text)
     return spans
 
 
-def _locate(
-    pieces: list[str], text: str, max_skipped_lines: int | None
-) -> list[tuple[int, int]] | None:
+def _locate(pieces: list[str], text: str) -> list[tuple[int, int]] | None:
     wanted = [_plain(piece)[0] for piece in pieces]
     if not all(wanted) or not any(c.isalnum() for piece in wanted for c in piece):
         return None
@@ -147,7 +144,7 @@ def _locate(
                     if i == len(following):
                         break
                     skipped = lines[following[i][0]] - lines[end - 1] - 1
-                    if max_skipped_lines is None or skipped <= max_skipped_lines:
+                    if skipped <= MAX_SKIPPED_LINES:
                         # the earliest place that follows also leads to the earliest end
                         places.append((start, span, following[i], following[i][3], end))
             match = pattern.search(body, start + 1)
@@ -160,11 +157,11 @@ def _locate(
     chain = [min(following, key=lambda place: place[3] - place[0])]
     while chain[-1][2]:
         chain.append(chain[-1][2])
-    _move_later(chain, found, lines, max_skipped_lines)
+    _move_later(chain, found, lines)
     return [place[1] for place in chain]
 
 
-def _move_later(chain, found, lines, max_skipped_lines) -> None:
+def _move_later(chain, found, lines) -> None:
     """Move each piece between the first and the last as near to the one after it as it can be."""
     # first the places that can be reached from the first piece, so that none moves out of reach
     reachable = [chain[:1]]
@@ -173,10 +170,7 @@ def _move_later(chain, found, lines, max_skipped_lines) -> None:
         for place in found[k]:
             while i < len(before) and before[i][4] <= place[0]:
                 i += 1
-            if i and (
-                max_skipped_lines is None
-                or lines[place[0]] - lines[before[i - 1][4] - 1] - 1 <= max_skipped_lines
-            ):
+            if i and lines[place[0]] - lines[before[i - 1][4] - 1] - 1 <= MAX_SKIPPED_LINES:
                 places.append(place)
         reachable.append(places)
     for k in range(len(chain) - 2, 0, -1):
