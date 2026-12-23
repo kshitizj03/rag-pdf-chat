@@ -95,14 +95,26 @@ async def test_timeout_raises_provider_unavailable(fake_ai, monkeypatch):
         await embed.embed(["a"], cloudflare(fake_ai(delay=1)))
 
 
-@pytest.mark.parametrize("status", [200, 500])
-async def test_a_reply_that_trickles_ends_at_the_batch_limit(trickle, monkeypatch, caplog, status):
+async def test_a_reply_that_trickles_ends_at_the_batch_limit(trickle, monkeypatch, caplog):
     monkeypatch.setattr(embed, "BATCH_SECONDS", 1)
 
     with pytest.raises(embed.ProviderUnavailable):
         async with asyncio.timeout(10):
-            await embed.embed(["a"], cloudflare(trickle(status)))
+            await embed.embed(["a"], cloudflare(trickle(200)))
 
+    logged = [(r.levelname, r.getMessage()) for r in caplog.records if r.name == "app.embed"]
+    assert logged == [("WARNING", "Cloudflare request took too long")]
+
+
+async def test_the_batch_limit_covers_the_retries(scripted, monkeypatch, caplog):
+    monkeypatch.setattr(embed, "BATCH_SECONDS", 1)
+    monkeypatch.setattr(embed, "RETRY_DELAYS", (0.1, 5))
+    url, requests = scripted((500, {}))
+
+    with pytest.raises(embed.ProviderUnavailable):
+        await embed.embed(["a"], cloudflare(url))
+
+    assert len(requests) == 2
     logged = [(r.levelname, r.getMessage()) for r in caplog.records if r.name == "app.embed"]
     assert logged == [("WARNING", "Cloudflare request took too long")]
 
