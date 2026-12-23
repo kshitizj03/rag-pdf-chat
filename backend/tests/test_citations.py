@@ -16,7 +16,6 @@ ROW = "Total Company 93,516 91,536 $1,577"
         (["1,577"], "1,577.5", None),
         (["1,577"], "1,577,000", None),
         (["577"], "1,577", None),
-        (["1,"], "1,577", None),
         (["(1,577)"], "(1,577) (1,373)", ["(1,577)"]),
         (["include"], "including", None),
         (
@@ -29,6 +28,14 @@ ROW = "Total Company 93,516 91,536 $1,577"
         (["32,765", "Net sales"], "Net sales 32,765", None),
         ([], ROW, None),
         (["\u200b"], ROW, None),
+        (["512"], "5 12", None),
+        (["5 12"], "512", None),
+        (["5 12"], "5\n12", ["5\n12"]),
+        (["5 rose"], "5rose", ["5rose"]),
+        (["Total", "93,516."], ROW, ["Total", "93,516"]),
+        (["Total,", "93,516"], ROW, None),
+        (["1,577."], "1,577 and 1,577.", ["1,577."]),
+        (["1,"], "1,577", None),
         (["$"], ROW, None),
     ],
 )
@@ -44,6 +51,24 @@ def test_locate_tries_later_occurrences():
 
     text = "Total assets\n1\n2\n3\nTotal 7"
     assert locate(["Total", "7"], text) == [(19, 24), (25, 26)]
+
+
+def test_cells_of_a_table_are_not_joined():
+    from app.citations import locate
+
+    # 3M's 2018 report, page 126: the 503 belongs to the second table
+    text = """Net Sales                                         Operating Income
+Consumer                                                     4,796              4,731
+Corporate and Unallocated                                     50                3                6
+Elimination of Dual Credit                                         (2,668)             (2,532)
+
+Depreciation & Amortization             Capital Expenditures
+Consumer                                               2,757         2,706         115        109
+Corporate and Unallocated                                5,551         425        503        410"""
+    assert locate(["Corporate and Unallocated", "503"], text) == [
+        (text.rindex("Corporate"), text.rindex("Corporate") + 25),
+        (text.index("503"), text.index("503") + 3),
+    ]
 
 
 def test_locate_without_a_line_limit():
@@ -129,6 +154,23 @@ def flagged(answer, question="", **options):
             'It rose 14.9% [2 "Total Company ... $1,577 $1,373"] [= 1,577 / 1,373 - 1].',
             "1,577 / 1,373 - 1",
         ),
+        (f"It was 4.8% {SALES} {CAPEX} [= 1,577 / 32,765 = 4.8%].", "1,577 / 32,765 = 4.8%"),
+        (f"It was 4.8% {SALES} {CAPEX} [1,577 / 32,765 = 0.048].", "1,577 / 32,765 = 0.048"),
+        (f"It was 4.8% {SALES} {CAPEX} [= 1,577 / 32,765 * 100%].", "1,577 / 32,765 * 100%"),
+        (
+            f"It was 4.8% {SALES} {CAPEX} [= $1,577 million / $32,765 million].",
+            "$1,577 million / $32,765 million",
+        ),
+        (
+            f"It was $34.3 billion {SALES} {CAPEX} [= 1,577 million + 32,765 million].",
+            "1,577 million + 32,765 million",
+        ),
+        (f"It takes 17.6 days {SALES} {CAPEX} [= 1,577 / 32,765 * 365].", "1,577 / 32,765 * 365"),
+        (
+            f"On average $17.2 billion {SALES} {CAPEX} [= (1,577 + 32,765) / 2].",
+            "(1,577 + 32,765) / 2",
+        ),
+        (f"It was 20.8x {SALES} {CAPEX} [= 32,765 / 1,577].", "32,765 / 1,577"),
         (f"It was 51,670,405 {SALES} {CAPEX} [= 1,577 × 32,765].", "1,577 × 32,765"),
     ],
 )
@@ -146,6 +188,13 @@ def test_checked_sum(answer, expression):
         "1,577 / 32,765 * 1,000",
         "$1,577 $32,765",
         "1,577 / 32,765 $",
+        "1,577 / 32,765 = 4.9%",
+        "1,577 / 32,765 = 4.8",
+        "1,577 / 32,765 = 4.8% = 4.8%",
+        "1,577 / 32,765 =",
+        "1,577 million / 32,765 billion",
+        "1,577 million / 32,765",
+        "1,577 / 32,765 / 3",
         "1,577 ** 1,577",
         "1,577 // 32,765",
         "1,577 / (32,765 - 32,765)",
@@ -183,6 +232,50 @@ def test_sum_needs_two_quoted_numbers(answer):
     assert len(fields(events, "sentence", "numbers")[0]) == 1
 
 
+def test_sums_of_percentages():
+    options = {"passages": ["Margins were 60.3 and 59.3 percent"]}
+    quote = '[1 "Margins were 60.3 and 59.3 percent"]'
+    for answer in (
+        "It rose 1.0 percentage points [= 60.3% - 59.3%]",
+        "It rose 1.0 points [= 60.3 - 59.3]",
+        "It rose 1.7% [= (60.3 - 59.3) / 59.3]",
+        "It was 59.8% on average [= (60.3 + 59.3) / 2]",
+        "It was 59.8% on average [= (60.3% + 59.3%) / 2]",
+    ):
+        assert flagged(f"{answer} {quote}.", **options) == []
+
+
+def test_an_amount_beside_a_percentage():
+    assert flagged(f"It was $20.8, 5% more {SALES} {CAPEX} [= 32,765 / 1,577].") == ["5"]
+
+
+def test_sum_of_an_earlier_result():
+    first = f"It was 4.8% {SALES} {CAPEX} [= 1,577 / 32,765]."
+    last = 'The rest was 17.2% [1 "margins were 22.0 percent"] [= 22.0% - 4.8%].'
+    assert flagged(f"{first} {last}") == []
+    assert flagged(f"It was 4.8% {SALES}. {last}") == ["4.8", "17.2"]
+    assert flagged(f"{first} {last}".replace("4.8%]", "4.81%]")) == ["17.2"]
+
+
+@pytest.mark.parametrize(
+    "claim, expression",
+    [
+        ("480%", "1,577 / 32,765 * 100"),
+        ("0.05%", "1,577 / 32,765"),
+        ("$4.8 billion", "1,577 / 32,765 * 100"),
+        ("$34.3 million", "1.577 billion + 32.765 billion"),
+        ("$34.3 million", "1.577 + 32.765"),
+        ("$3.6 billion", "2 billion + 1.577 billion"),
+    ],
+)
+def test_sum_of_another_size(claim, expression):
+    passage = "1,577 and 32,765 or 1.577 billion and 32.765 billion"
+    answer = f'It was {claim} [1 "{passage}"] [= {expression}].'
+    events = check(answer, passages=[passage])
+    assert fields(events, "sum", "expression") == []
+    assert len(fields(events, "sentence", "numbers")[0]) == 1
+
+
 def test_deeply_nested_sum():
     expression = "(" * 40 + "1,577 / 32,765" + ")" * 40
     events = check(f"It was 4.8% {SALES} {CAPEX} [= {expression}].")
@@ -216,6 +309,22 @@ def test_sum_with_another_result_than_stated():
         ("$5 billion", []),
         ("$5 million", ["5"]),  # the quote says billion
         ("$2 billion", []),  # 1,577 in millions
+        ("9.9x", ["9.9"]),
+        ("9x", ["9"]),
+        ("250bps", ["250"]),
+        ("99.9bn", ["99.9"]),
+        ("99.9B", ["99.9"]),
+        ("99,999M", ["99,999"]),
+        ("$99.9MM", ["99.9"]),
+        ("$3M", ["3"]),
+        ("8.7B, 8,709M and 1.6bn", []),
+        ("from $31.7 to $32.8 billion", []),
+        ("from 31.6 to 32.8 billion", ["31.6"]),
+        ("$1.6, $1.4, and $32.8 billion, respectively", []),
+        ("$1.6\u2013$1.7 billion", ["1.7"]),
+        ("22 to 23%", ["23"]),
+        ("in 2018 and $5 billion", []),
+        ("7, $5 billion", []),
         ("$2.02 billion", ["2.02"]),  # not the year 2018 in millions
         ("in 3M's 10-K, 10\u2011K, Q4 and COVID-19", []),
         ("32,765, or 32,765", []),
@@ -237,7 +346,7 @@ def test_sum_with_another_result_than_stated():
 )
 def test_numbers(claim, expected):
     quotes = (
-        f'{SALES} {CAPEX} [1 "margins were 22.0 percent"] '
+        f'{SALES} {CAPEX} [1 "$ 31,657"] [2 "$1,373"] [1 "margins were 22.0 percent"] '
         '[3 "Total assets were 8,709 at December 31, 2018"] [3 "Grants of $5 billion"]'
     )
     assert flagged(f"It says {claim} {quotes}.", "What were the 7 markets?") == expected
@@ -248,6 +357,13 @@ def test_numbers_of_other_quotes():
     assert flagged(f"Sales were $32,765 million. Yes {SALES}.") == ["32,765"]
     assert flagged('Sales were $32,765 million [1 "Sales of $ 32,765"].') == ["32,765"]
     assert flagged("Sales were 2018.", "What were 3M's FY2018 sales?", passages=[]) == []
+
+
+def test_years_of_a_quoted_passage():
+    options = {"passages": ["Sales 2018 2017\nTotal 32,765 31,657", "In 2016 it was 5"]}
+    quote = '[1 "Total 32,765"]'
+    assert flagged(f"It rose from 2017 {quote}, not 2016.", **options) == ["2016"]
+    assert flagged('It rose from 2017 [1 "Total 5"].', **options) == ["2017"]
 
 
 def test_numbers_in_headers():
@@ -380,7 +496,20 @@ def test_text_goes_on_after_an_overlong_marker():
     assert fields(events, "token", "text") == ["It rose.", " Then", "\nit fell."]
 
 
-@pytest.mark.parametrize("text", ["the [sic] plan", "a [2] b", "[...]", "[2, 3] x", "[[a]", "[2x]"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "the [sic] plan",
+        "a [2] b",
+        "[...]",
+        "[2, 3] x",
+        "[[a]",
+        "[2x]",
+        "[1-3] b",
+        "[2018 - 2019]",
+        "[5%]",
+    ],
+)
 def test_other_brackets_are_text(text):
     assert fields(check(text), "token", "text") == [text]
 
@@ -440,6 +569,16 @@ def test_not_declined():
     assert check("") == [{"type": "done", "declined": False}]
 
 
+def test_yes_and_no_need_no_source():
+    events = check(f"Yes. It rose. No! {SALES} **No.**")
+    assert fields(events, "sentence", "no_source") == [False, True, False, False]
+    assert events[-1]["declined"] is False
+
+
+def test_passage_numbers_are_not_claims():
+    assert flagged("It rose [1-3], [2, 3] and [ 4 ] but [1999]") == ["1999"]
+
+
 ROW_OF_DOLLARS = "$ 0 " * 400
 
 
@@ -460,6 +599,7 @@ ROW_OF_DOLLARS = "$ 0 " * 400
         "$ 1 " * 700 + '[1 "' + "$ ... " * 9 + 'x"]' * 50,
         ('[1 "' + "0 ... " * 9 + 'x"]') * 60,
         '[1 "0"] [= 0 + 0] ' * 220,
+        '[1 "0"] ' + "[0 + 0 + 365 + 1] " * 1000,
         "\n" * 4000,
         "Inc. A " * 570,
         "December 31 " * 330,
