@@ -403,6 +403,24 @@ def test_bracket_of_numbers_after_the_full_stop(space):
     ]
 
 
+@pytest.mark.parametrize(
+    "answer, no_source",
+    [
+        (f"Sales rose {SALES}.\n[2018] was a good year.", [False, True]),
+        (f"Sales rose {SALES}. [5%] is a lot.", [False, True]),
+        (f"[1] sales rose {SALES}.\n[2] costs fell.\n[3] profit rose.", [False, True, True]),
+        (f"It rose {SALES}. [2][3] It fell.", [False, True]),
+        (f"It rose {SALES}. [2] [3]. It fell.", [False, True]),
+        (f"It rose {SALES} [2] and fell.", [False]),
+    ],
+)
+def test_no_sentence_hides_behind_a_bracket(answer, no_source):
+    events = check(answer)
+    assert fields(events, "sentence", "no_source") == no_source
+    shown = "".join(fields(events, "token", "text"))
+    assert shown == answer.replace(f" {SALES}", "")
+
+
 def test_sum_before_its_quotes_stays_readable():
     events = check(f"It was 4.8% [1,577 / 32,765] {SALES} {CAPEX}.")
     assert "".join(fields(events, "token", "text")) == "It was 4.8% [1,577 / 32,765]."

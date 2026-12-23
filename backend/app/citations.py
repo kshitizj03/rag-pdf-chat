@@ -323,6 +323,7 @@ def _calculate(expression: str, quoted: dict[Decimal, set[int | None]]) -> Sourc
 CITATION = re.compile(r"\[\s*+([0-9]++)\s*+[,:]?\s*+[\"“”„](.*)", re.DOTALL)
 SUM = re.compile(r"\[\s*+=")
 UNDECIDED = re.compile(rf"\[[\s0-9.,:+*/×÷()$€£₹%={DASHES}-]*+\]?")
+OPERATOR = re.compile(rf"[+*/×÷{DASHES}-]")
 
 SENTENCE_END = re.compile(r"[.!?][\"'”’)\]*_]*$")
 # ponytail: "He joined Acme Inc. The company grew" stays one sentence, which only makes the
@@ -413,7 +414,9 @@ class Checker:
             complete = closed
         elif UNDECIDED.fullmatch(marker) and (not closed or self._check_sum(marker[1:-1].strip())):
             complete = closed
-        elif closed and UNDECIDED.fullmatch(marker):
+        elif PASSAGE_NUMBERS.fullmatch(marker) or (
+            closed and UNDECIDED.fullmatch(marker) and OPERATOR.search(marker)
+        ):
             # Perhaps a sum before its quotes. Nobody knows yet, so it is shown, but may still
             # count. After a full stop it belongs to the sentence before it, as a marker does.
             self.marker = ""
@@ -517,11 +520,11 @@ class Checker:
     def _starts_sentence(self, c: str) -> bool:
         if not self.sentence:
             return False
-        if "\n" in self.space:
+        if "\n" in self.space or (self.sentence_over and c not in ".,;:!?)%"):
             return True
         if not (self.space or self.space_before_marker) or c.islower() or c in ".,;:!?)%":
             return False
-        if self.sentence_over or "\n" in self.space_before_marker:
+        if "\n" in self.space_before_marker:
             return True
         end = self.sentence[-20:]
         return bool(
