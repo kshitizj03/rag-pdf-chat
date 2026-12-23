@@ -1,4 +1,5 @@
 import random
+import re
 
 import pytest
 
@@ -113,6 +114,24 @@ def test_unbroken_text_is_cut():
     assert all(count_tokens(p.text) <= 400 for p in passages)
     [passage] = split("a" * 100)
     assert passage.text == "a" * 100
+
+
+def test_long_unknown_words_dont_make_a_long_passage():
+    # one token each for the tokenizer, but the checker's work grows with the characters
+    passages = split("\n".join([" ".join(["1○" * 50] * 10)] * 29))
+    assert max(len(p.text) for p in passages) <= 5000
+
+
+def test_a_line_with_one_long_word_counts_once():
+    [passage] = split("\n".join(["Management"] * 400))
+    assert passage.text.count("Management") == 400
+
+
+def test_the_gaps_of_a_table_dont_make_its_passages_shorter():
+    rows = [("Net sales", "32,765", "31,657"), ("Cost of sales", "16,682", "16,055")] * 60
+    narrow, wide = (split("\n".join(gap.join(row) for row in rows)) for gap in (" ", " " * 200))
+    assert len(narrow) > 1
+    assert [p.text for p in narrow] == [re.sub(" +", " ", p.text) for p in wide]
 
 
 @pytest.mark.parametrize("link", ["Table of Contents", "TABLE OF CONTENTS"])

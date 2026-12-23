@@ -1,5 +1,6 @@
 """Split one page into passages that fit the embedding model. A passage never crosses a page."""
 
+import math
 import re
 from dataclasses import dataclass
 from itertools import groupby
@@ -22,7 +23,12 @@ class Passage:
 
 
 def count_tokens(text: str) -> int:
-    return len(_TOKENIZER.encode(text, add_special_tokens=False).ids)
+    """Tokens, or a twelfth of the characters if that is more: an unknown word is one token however
+    long it is, and the checker's work grows with the characters. The example reports are split the
+    same without this. Blanks don't count, as the gaps between a table's columns are full of them.
+    """
+    tokens = len(_TOKENIZER.encode(text, add_special_tokens=False).ids)
+    return max(tokens, math.ceil(len("".join(text.split())) / 12))
 
 
 def _cut(text: str, max_tokens: int) -> list[str]:
@@ -48,7 +54,7 @@ def split_page(text: str, page: int, filename: str, max_tokens: int = 400) -> li
     lines = [re.sub(r"\S{100}(?=\S)", r"\g<0> ", line.strip()) for line in text.splitlines()]
 
     # A unit is (line number, text, tokens): a whole line, or a word of a line too long to keep.
-    # The tokenizer splits on whitespace first, so the counts of joined units simply add up.
+    # The tokenizer splits on whitespace first, so joined units never count more than their sum.
     units = []
     for number, line in enumerate(lines):
         tokens = count_tokens(line)
