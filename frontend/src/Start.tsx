@@ -29,7 +29,8 @@ export function SampleList({ samples, onPick }: Picking & { samples: Sample[] })
           <button
             type="button"
             className="flex w-full cursor-pointer flex-col gap-x-6 py-2.5 text-left underline-offset-4 hover:underline @lg:flex-row @lg:items-baseline @lg:justify-between"
-            onClick={() => onPick(sample)}
+            // the second click of a double click may hit a sample in another list
+            onClick={(event) => event.detail < 2 && onPick(sample)}
           >
             <span className="font-medium text-pretty">{sample.question}</span>{" "}
             <span className="shrink-0 text-[0.9375rem] text-muted">

@@ -9,7 +9,7 @@ import { screenSize } from "./test-setup";
 const STARTING = /^The server was asleep and is starting\./;
 const AWAY = /^Live questions aren't available right now\. The sample questions still work\./;
 const REPORT: Document = {
-  id: "r1",
+  id: firstFound(playSample(SAMPLES[0]))?.document_id ?? "", // the first sample's own report
   filename: "3M_2018_10K.pdf",
   size_bytes: 1000,
   page_count: 160,
@@ -85,6 +85,14 @@ async function put(question: string) {
   await wait();
 }
 
+const [NIKE, TESLA] = ["Nike", "Tesla"].map((name) =>
+  SAMPLES.findIndex(({ question }) => question.includes(name)),
+);
+const LIVE: [string, object][] = [
+  ["token", { text: "Live words." }],
+  ["sentence", { no_source: false, numbers: [] }],
+  ["done", { declined: false, ms: { first_token: 1, total: 2 } }],
+];
 const FIRST = firstFound(playSample(SAMPLES[0]));
 
 test("the recorded samples are complete", () => {
@@ -126,6 +134,47 @@ test("a sample question shows its recorded answer without the API", async () => 
   expect(new Set(calls.map(({ path }) => path))).toEqual(new Set(["/api/health"]));
 });
 
+test("a sample never stands beside the page of another one", async () => {
+  await open();
+  const source = () => within(screen.getByRole("complementary", { name: "Source" }));
+  await pick(0);
+  fireEvent.click(button(/^Source 2,/)); // opened by the reader
+  await pick(TESLA);
+  expect(source().queryByRole("heading")).toBeNull();
+  await pick(NIKE);
+  const page = firstFound(playSample(SAMPLES[NIKE]))?.page;
+  source().getByRole("heading", { name: `Page ${page}` });
+});
+
+test("a sample without a quote closes the page that opened by itself", async () => {
+  await open();
+  await pick(0);
+  await pick(TESLA);
+  expect(
+    within(screen.getByRole("complementary", { name: "Source" })).queryByRole("heading"),
+  ).toBeNull();
+});
+
+test("the second click of a double click does nothing", async () => {
+  serve();
+  await open();
+  await pick(0);
+  fireEvent.click(button("Ask it live"), { detail: 2 });
+  fireEvent.click(sample(1), { detail: 2 });
+  await wait();
+  expect(asked()).toEqual([]);
+  expect(screen.getAllByRole("article")).toHaveLength(1);
+});
+
+test("every sample is announced as recorded", async () => {
+  await open();
+  for (const n of [0, 1]) {
+    await pick(n);
+    screen.getByRole("heading", { name: SAMPLES[n].question, description: "Recorded answer" });
+    expect(document.activeElement?.textContent).toBe(SAMPLES[n].question);
+  }
+});
+
 test("the other samples follow a recorded answer, until all have been opened", async () => {
   await open();
   for (const n of SAMPLES.keys()) await pick(n);
@@ -153,14 +202,10 @@ test("a recorded answer can be asked live, once the API answers", async () => {
   await wait();
   expect(calls.some(({ path }) => path !== "/api/health")).toBe(false);
 
-  serve(
-    ["token", { text: "Live words." }],
-    ["sentence", { no_source: false, numbers: [] }],
-    ["done", { declined: false, ms: { first_token: 1, total: 2 } }],
-  );
+  serve(...LIVE);
   await wait(10_000);
   expect(live().ariaDisabled).toBe("false");
-  expect(reason()?.textContent).toBe("");
+  expect(reason()?.textContent).toBe("Searches the example reports.");
   fireEvent.click(live());
   await wait();
   // without the recorded answer as history: the question makes sense alone
@@ -171,6 +216,39 @@ test("a recorded answer can be asked live, once the API answers", async () => {
   recorded.getByText("Recorded answer");
   answered.getByText("Live words.");
   expect(answered.queryByText("Recorded answer")).toBeNull();
+  // the way to the others
+  answered.getByRole("list", { name: "Sample questions" });
+  expect(recorded.queryByRole("list")).toBeNull();
+
+  // in the history once, as it was answered live
+  await put("And in 2017?");
+  expect(asked().at(-1).history).toEqual([
+    { question: SAMPLES[0].question, answer: "Live words." },
+  ]);
+  within(screen.getAllByRole("article")[1]).getByRole("list", { name: "Sample questions" });
+});
+
+test("a follow-up to a recorded answer sends it along", async () => {
+  serve();
+  await open();
+  await pick(TESLA);
+  await put("And in 2021?");
+  expect(asked()[0].history).toEqual([
+    { question: SAMPLES[TESLA].question, answer: "The documents don't say." },
+  ]);
+});
+
+test("a sample can be asked live if its own reports are there", async () => {
+  serve(...LIVE);
+  await open();
+  await pick(0);
+  await pick(NIKE);
+  await pick(TESLA);
+  const disabled = screen
+    .getAllByRole("button", { name: "Ask it live" })
+    .map((b) => b.ariaDisabled);
+  expect(disabled).toEqual(["false", "true", "false"]);
+  screen.getByText("A report it needs isn't available right now.");
 });
 
 test("says that the server is starting", async () => {
@@ -196,6 +274,14 @@ test("says that the server is starting", async () => {
   expect(screen.queryByRole("alert")).toBeNull();
   screen.getByRole("checkbox", { name: REPORT.filename });
   screen.getByText("Searches 1 document.");
+});
+
+test("a browser without the newest functions finds the server too", async () => {
+  vi.stubGlobal("AbortSignal", { prototype: AbortSignal.prototype });
+  serve();
+  await open();
+  await pick(0);
+  screen.getByRole("checkbox", { name: REPORT.filename });
 });
 
 test("an API that answers at once is never called asleep", async () => {

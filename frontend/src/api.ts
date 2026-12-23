@@ -40,13 +40,17 @@ let unstored: string | undefined;
 
 /** Whether it answers and has its database. */
 export async function isAwake(signal: AbortSignal): Promise<boolean> {
-  try {
-    const limit = AbortSignal.timeout(HEALTH_WAIT_MS);
-    const init: RequestInit = { signal: AbortSignal.any([signal, limit]), cache: "no-store" };
-    return (await fetch(`${API}/api/health`, init)).ok;
-  } catch {
-    return false;
-  }
+  // not AbortSignal.any, which browsers have only since 2024
+  const request = new AbortController();
+  const stop = () => request.abort();
+  signal.addEventListener("abort", stop);
+  const timer = setTimeout(stop, HEALTH_WAIT_MS);
+  const init: RequestInit = { signal: request.signal, cache: "no-store" };
+  // only what the request itself throws means that nobody answers
+  const response = await fetch(`${API}/api/health`, init).catch(() => null);
+  clearTimeout(timer);
+  signal.removeEventListener("abort", stop);
+  return !!response?.ok;
 }
 
 export async function listDocuments(): Promise<Document[]> {

@@ -19,7 +19,7 @@ import {
 import { ApiError, ask, type Document, type Turn } from "./api";
 import { describe, progress } from "./Documents";
 import { SampleList } from "./Start";
-import { SAMPLES, type Sample } from "./samples";
+import { canBeAsked, exampleReports, SAMPLES, type Sample } from "./samples";
 import { SERVER_NEWS, type Server } from "./server";
 
 const HISTORY_TURNS = 3;
@@ -88,6 +88,11 @@ export function Chat(props: Props) {
     setDraft("");
     const history = asked
       .filter(({ answer }) => answer.state === "done") // a part of one explains nothing
+      .filter(
+        ({ question, sample }, _, done) =>
+          // asked live too, its live answer is enough
+          !sample || !done.some((turn) => !turn.sample && turn.question === question),
+      )
       .map(({ question, answer }) => ({ question, answer: textOf(answer) }))
       .filter(({ answer }) => answer)
       .slice(-HISTORY_TURNS);
@@ -137,21 +142,22 @@ export function Chat(props: Props) {
     return true;
   }
 
-  const reports = documents.filter(({ shared, status }) => shared && status === "ready");
-  const notLive = streaming
-    ? "Wait until the current answer is finished."
-    : server === "away"
-      ? "Live questions aren't available right now."
-      : server !== "ready"
-        ? "You can ask it live as soon as the server has started."
-        : !list
-          ? "The example reports aren't loaded yet."
-          : reports.length === 0
-            ? "The example reports aren't available right now."
-            : "";
+  const reports = exampleReports(list);
+  const notLive = (sample: Sample) =>
+    streaming
+      ? "Wait until the current answer is finished."
+      : server === "away"
+        ? "Live questions aren't available right now."
+        : server !== "ready"
+          ? "You can ask it live as soon as the server has started."
+          : !list
+            ? "The example reports aren't loaded yet."
+            : canBeAsked(sample, reports)
+              ? ""
+              : "A report it needs isn't available right now.";
 
   const others = SAMPLES.filter((sample) => !asked.some((turn) => turn.sample === sample));
-  const offer = others.length > 0 && (
+  const offer = others.length > 0 && !streaming && (
     <SampleList
       samples={others}
       onPick={(sample) => {
@@ -161,8 +167,12 @@ export function Chat(props: Props) {
       }}
     />
   );
-  // below an answer that leaves room for them
-  const offered = last?.state === "error" || !!asked.at(-1)?.sample;
+  // below the last answer to a sample question, recorded or live, or one that has just failed
+  const offeredAt = asked.findLastIndex(
+    ({ question, answer }, i) =>
+      SAMPLES.some((sample) => sample.question === question) ||
+      (answer.state === "error" && i === asked.length - 1),
+  );
 
   function stop() {
     running.current?.abort();
@@ -206,6 +216,7 @@ export function Chat(props: Props) {
               <h2
                 // the button that opened a recorded answer is gone
                 ref={sample && takeFocus}
+                aria-describedby={sample && `recorded-${i}`}
                 tabIndex={sample && -1}
                 className={`mb-5 font-serif leading-[1.1] text-pretty break-words ${
                   // a long one would push its answer out of sight
@@ -214,26 +225,33 @@ export function Chat(props: Props) {
               >
                 {question}
               </h2>
-              {sample && <p className="note mx-0 mb-4">Recorded answer</p>}
+              {sample && (
+                <p id={`recorded-${i}`} className="note mx-0 mb-4">
+                  Recorded answer
+                </p>
+              )}
               <AnswerText question={question} answer={answer} sample={sample} {...citing} />
               {sample && (
                 <div className="mt-5 flex items-center gap-3">
                   <button
                     type="button"
                     className="button-quiet"
-                    aria-disabled={notLive !== ""}
+                    aria-disabled={notLive(sample) !== ""}
                     aria-describedby={`not-live-${i}`}
-                    onClick={() => !notLive && send(question, [], reports)}
+                    // a double click on the sample may end here
+                    onClick={(event) =>
+                      event.detail < 2 && !notLive(sample) && send(question, [], reports)
+                    }
                   >
                     Ask it live
                   </button>
                   {/* beside it, so that nothing moves when it goes away */}
                   <p id={`not-live-${i}`} className="text-sm text-muted">
-                    {notLive}
+                    {notLive(sample) || "Searches the example reports."}
                   </p>
                 </div>
               )}
-              {offered && offer && i === asked.length - 1 && (
+              {offer && i === offeredAt && (
                 <section className="mt-10">
                   <h3 className="mb-3 font-medium">Sample questions with recorded answers</h3>
                   {offer}
@@ -262,7 +280,7 @@ export function Chat(props: Props) {
               {error}
             </p>
           )}
-          {away && offer && !offered && (
+          {away && offer && (offeredAt < 0 || offeredAt < asked.length - 1) && (
             <section className="mt-4 mb-4 max-h-[40dvh] overflow-y-auto pr-3">
               <h3 className="mb-3 font-medium">Sample questions with recorded answers</h3>
               {offer}

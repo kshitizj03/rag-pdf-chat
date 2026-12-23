@@ -46,8 +46,9 @@ export function App() {
   function play(sample: Sample) {
     const answer = playSample(sample);
     setAsked((asked) => [...asked, { question: sample.question, answer, sample }]);
+    // always its own page: another one beside it would look like its source
     const first = firstFound(answer);
-    if (first) openFirst(first);
+    setOpened(first ? { citation: first, unasked: true } : null);
   }
   // as a dialog it would take the focus, for something the reader hasn't asked for
   if (!wide && opened?.unasked) setOpened(null);
