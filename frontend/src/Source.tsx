@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Citation } from "./answer";
 import { ApiError, type Box, boxes, pageImage } from "./api";
 import { describe } from "./Documents";
@@ -23,19 +23,19 @@ type Page = {
 type Props = {
   opened: Opened | null;
   wide: boolean;
+  onOpen: (citation: Citation) => void;
   onClose: () => void;
   /** The place in the dialog for messages about documents: everything behind it is inert. */
   onPlace: (place: HTMLElement | null) => void;
 };
 
 /** The page of a citation: beside the chat on a wide screen, otherwise a dialog over it. */
-export function Source({ opened, wide, onClose, onPlace }: Props) {
+export function Source({ opened, wide, onOpen, onClose, onPlace }: Props) {
   const [page, setPage] = useState<Page>({});
-  const [attempt, setAttempt] = useState(0);
+  const closeButton = useRef<HTMLButtonElement>(null);
   // fitted at first, also on a phone: a table's row is highlighted at both ends
   const [large, setLarge] = useState(false);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: another attempt loads it again
   useEffect(() => {
     setPage({});
     const { document_id, page, pieces, found } = opened?.citation ?? {};
@@ -73,7 +73,7 @@ export function Source({ opened, wide, onClose, onPlace }: Props) {
       loading.abort();
       if (url) URL.revokeObjectURL(url);
     };
-  }, [opened, attempt]);
+  }, [opened]);
 
   if (!opened) return wide && <Blank />;
   const { citation } = opened;
@@ -93,13 +93,14 @@ export function Source({ opened, wide, onClose, onPlace }: Props) {
             {citation.filename}
           </p>
         </div>
-        {image && !error && (
+        {!error && (
           <button type="button" className="button-quiet" onClick={() => setLarge(!large)}>
             {large ? "Fit to width" : "Enlarge"}
           </button>
         )}
         <button
           type="button"
+          ref={closeButton}
           className="button-quiet"
           // a dialog has to close first, or the citation behind it can't get the focus
           onClick={({ currentTarget }) => {
@@ -137,7 +138,10 @@ export function Source({ opened, wide, onClose, onPlace }: Props) {
           <button
             type="button"
             className="button-quiet mt-3"
-            onClick={() => setAttempt(attempt + 1)}
+            onClick={() => {
+              closeButton.current?.focus(); // this one disappears, and Escape needs the focus here
+              onOpen(citation);
+            }}
           >
             Try again
           </button>

@@ -46,6 +46,7 @@ export function Documents(props: Props) {
       if (mine !== latest.current) return;
       onDocuments(list);
       setListError("");
+      setListErrorMoved(false);
     } catch (error) {
       if (mine === latest.current) setListError(describe(error));
     }
@@ -90,6 +91,15 @@ export function Documents(props: Props) {
       if (document.activeElement === document.body) heading.current?.focus();
     }
   }, [documents]);
+
+  // An alert would be announced again in another place.
+  const [shownIn, setShownIn] = useState(place);
+  const [listErrorMoved, setListErrorMoved] = useState(false);
+  if (place !== shownIn) {
+    setShownIn(place);
+    setListErrorMoved(listError !== "");
+    if (place) setError("");
+  }
 
   const hidden = place !== null;
   // biome-ignore lint/correctness/useExhaustiveDependencies: a question ends the old messages too
@@ -174,7 +184,7 @@ export function Documents(props: Props) {
   }
 
   const listProblem = listError && (
-    <p role="alert" className="text-sm text-pencil">
+    <p role={listErrorMoved ? undefined : "alert"} className="text-sm text-pencil">
       {listError}{" "}
       <button type="button" className="underline" onClick={refresh}>
         Try again

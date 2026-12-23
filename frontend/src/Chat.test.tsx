@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App } from "./App";
 import type { AnswerEvent, Citation } from "./answer";
 import * as api from "./api";
-import { screenSize } from "./test-setup";
+import { resize, screenSize } from "./test-setup";
 
 vi.mock("./api", async (original) => ({
   ...(await original<typeof api>()),
@@ -410,12 +410,80 @@ test("the source panel stays as the reader left it while the answer ran", async 
   await put("Three?");
   await send(token("One"), cite({ number: 4, page: 80 }), end(), DONE);
   source().getByRole("heading", { name: "Page 80" });
+});
 
-  // one that is still open stays
+test("a source that opened by itself makes way for the next answer's", async () => {
+  await open(DOCUMENT);
+  let send = script();
+  await put("One?");
+  await send(token("One"), cite(), end(), DONE);
+  source().getByRole("heading", { name: "Page 39" });
+  source().getByRole("button", { name: "Enlarge" }).focus();
   send = script();
-  await put("Four?");
-  await send(token("One"), cite({ number: 5, page: 90 }), end(), DONE);
-  source().getByRole("heading", { name: "Page 80" });
+  await put("Two?");
+  await send(token("Two"), cite({ number: 2, page: 60 }), end(), DONE);
+  source().getByRole("heading", { name: "Page 60" });
+  expect(document.activeElement).toBe(source().getByRole("button", { name: "Enlarge" }));
+
+  // nothing to show instead
+  const endings: AnswerEvent[][] = [
+    [cite({ page: 70 }), end(), { type: "error", detail: "Broken.", request_id: null }],
+    [cite({ page: 70 }), end(), { ...DONE, declined: true }],
+    [cite({ page: 70, found: false }), end(), DONE],
+  ];
+  for (const events of endings) {
+    send = script();
+    await put("Next?");
+    await send(token("Text"), ...events);
+    source().getByRole("heading", { name: "Page 60" });
+  }
+
+  // a click on its citation makes it the reader's
+  fireEvent.click(button(/^Source 2,/));
+  send = script();
+  await put("Three?");
+  await send(token("Three"), cite({ number: 3, page: 80 }), end(), DONE);
+  source().getByRole("heading", { name: "Page 60" });
+});
+
+test("a source that opened by itself closes on a small screen, without taking the focus", async () => {
+  await open(DOCUMENT);
+  const send = script();
+  await put("Capex?");
+  await send(token("One"), cite(), end(), DONE);
+  box().focus();
+  fireEvent.change(box(), { target: { value: "And in" } });
+  act(() => resize(false));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(document.activeElement).toBe(box());
+  expect(box().value).toBe("And in");
+  act(() => resize(true));
+  expect(source().queryByRole("heading")).toBeNull();
+  // the reader's own stays open
+  fireEvent.click(button(/^Source 1,/));
+  act(() => resize(false));
+  screen.getByRole("dialog", { name: "Source" });
+});
+
+test("trying a source again that opened by itself makes it the reader's", async () => {
+  pageImage.mockRejectedValueOnce(new api.ApiError(503, "Busy."));
+  await open(DOCUMENT);
+  let send = script();
+  await put("One?");
+  await send(token("One"), cite(), end(), DONE);
+  expect(source().getByText("Busy.").closest("[aria-live]")?.ariaLive).toBe("off");
+  fireEvent.click(source().getByRole("button", { name: "Try again" }));
+  await act(async () => {});
+  fireEvent.load(screen.getByRole("img"));
+  expect(
+    source()
+      .getByText(/^Highlighted/)
+      .closest("[aria-live]")?.ariaLive,
+  ).toBe("polite");
+  send = script();
+  await put("Two?");
+  await send(token("Two"), cite({ number: 2, page: 60 }), end(), DONE);
+  source().getByRole("heading", { name: "Page 39" });
 });
 
 test("a document that is gone leaves the list", async () => {

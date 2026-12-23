@@ -8,6 +8,7 @@ import { screenSize } from "./test-setup";
 vi.mock("./api", async (original) => ({
   ...(await original<typeof api>()),
   listDocuments: vi.fn(),
+  uploadDocument: vi.fn(),
   ask: vi.fn(),
   pageImage: vi.fn(),
   boxes: vi.fn(),
@@ -191,16 +192,56 @@ test("the highlighted words are announced beside the chat, and a dialog doesn't 
   screen.getByText("These words are highlighted on the page.");
 });
 
-test("a file dropped on the dialog gets its answer in it, and keeps it in the chat", async () => {
+test("an error about a file is shown in the chat or the dialog, and announced once", async () => {
   screenSize.wide = false;
   await start();
+  const files = [new File(["PK"], "a.zip")];
+  const drop = () => fireEvent.drop(document.body, { dataTransfer: { files, types: ["Files"] } });
+  // every alert put into the page is announced
+  const alerts = new Set<Element>();
+  const observer = new MutationObserver(() => {
+    for (const alert of document.querySelectorAll("[role=alert]")) alerts.add(alert);
+  });
+  observer.observe(document.body, { childList: true, subtree: true });
+
+  drop();
+  await within(screen.getByRole("main")).findByRole("alert");
   await click(1);
   const dialog = screen.getByRole<HTMLDialogElement>("dialog", { name: "Source" });
-  const files = [new File(["PK"], "a.zip")];
-  fireEvent.drop(dialog, { dataTransfer: { files, types: ["Files"] } });
+  expect(alerts.size).toBe(1);
+  drop();
   await within(dialog).findByText("This file is not a PDF.");
+  expect(alerts.size).toBe(2);
   act(() => dialog.close());
-  within(screen.getByRole("main")).getByText("This file is not a PDF.");
+  await act(async () => {});
+  expect(alerts.size).toBe(2);
+  observer.disconnect();
+});
+
+test("a list that can't be loaded stays visible in the dialog, but is announced once", async () => {
+  screenSize.wide = false;
+  await start();
+  vi.mocked(api.listDocuments).mockRejectedValue(new api.ApiError(0, "No connection."));
+  const files = [new File(["%PDF"], "b.pdf")];
+  vi.mocked(api.uploadDocument).mockRejectedValue(new api.ApiError(0, ""));
+  fireEvent.drop(document.body, { dataTransfer: { files, types: ["Files"] } });
+  const alert = await within(screen.getByRole("main")).findByRole("alert");
+  expect(alert.textContent).toContain("No connection.");
+  await click(1);
+  const dialog = screen.getByRole<HTMLDialogElement>("dialog", { name: "Source" });
+  within(dialog).getByText(/No connection\./);
+  expect(screen.queryByRole("alert")).toBeNull();
+  act(() => dialog.close());
+  within(screen.getByRole("main")).getByText(/No connection\./);
+  expect(screen.queryByRole("alert")).toBeNull();
+
+  // after a success, the next failure is news again
+  vi.mocked(api.listDocuments).mockResolvedValueOnce([]);
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await act(async () => {});
+  expect(screen.queryByText(/No connection\./)).toBeNull();
+  fireEvent.drop(document.body, { dataTransfer: { files, types: ["Files"] } });
+  await within(screen.getByRole("main")).findByRole("alert");
 });
 
 test("a page that is gone keeps the quote", async () => {
@@ -217,10 +258,15 @@ test("a page that can't be shown right now can be asked for again", async () => 
   await start();
   await click(1);
   screen.getByText("This page can't be shown right now.");
+  screen.getByRole("button", { name: "Try again" }).focus();
   fireEvent.click(screen.getByRole("button", { name: "Try again" }));
   await act(async () => {});
   expect(image()).not.toBeNull();
   expect(screen.queryByText("This page can't be shown right now.")).toBeNull();
+  // the button is gone, and Escape has to work still
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Close" }));
+  fireEvent.keyDown(document.activeElement as HTMLElement, { key: "Escape" });
+  expect(image()).toBeNull();
 });
 
 test("an image that can't be decoded doesn't load forever", async () => {

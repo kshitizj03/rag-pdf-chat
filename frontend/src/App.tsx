@@ -32,10 +32,14 @@ export function App() {
   const [dialogPlace, setDialogPlace] = useState<HTMLElement | null>(null);
   const place = start || wide || drawer ? null : (dialogPlace ?? chatPlace);
 
-  /** At the end of an answer. It leaves a source alone that is open already. */
+  const open = (citation: Citation) => setOpened({ citation });
+
+  /** At the end of an answer. What the reader has opened stays. */
   function openFirst(citation: Citation) {
-    if (query.matches) setOpened((opened) => opened ?? { citation, unasked: true });
+    setOpened((opened) => (opened && !opened.unasked ? opened : { citation, unasked: true }));
   }
+  // as a dialog it would take the focus, for something the reader hasn't asked for
+  if (!wide && opened?.unasked) setOpened(null);
 
   function close() {
     setOpened(null);
@@ -125,14 +129,14 @@ export function App() {
             asked={asked}
             onAsked={setAsked}
             opened={opened?.citation}
-            onOpen={(citation) => setOpened({ citation })}
+            onOpen={open}
             onAnswered={openFirst}
             // if this fails, the next question gets the same answer
             onGone={() => listDocuments().then(setDocuments, () => {})}
           />
         </main>
       )}
-      <Source opened={opened} wide={wide} onClose={close} onPlace={setDialogPlace} />
+      <Source opened={opened} wide={wide} onOpen={open} onClose={close} onPlace={setDialogPlace} />
     </div>
   );
 }
