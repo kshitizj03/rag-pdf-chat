@@ -157,6 +157,7 @@ async def test_answer_streams_in_order(make_client, visitor, fake_ai, document):
         "document_id": str(document),
         "filename": "a.pdf",
         "page": 1,
+        "passage": 7,
         "pieces": ["Capital expenditure was 1,577 secret-passage"],
         "found": True,
     }

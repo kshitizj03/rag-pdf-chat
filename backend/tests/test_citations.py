@@ -115,7 +115,7 @@ def check(answer, question="", split=None, passages=PASSAGES):
     from app.search import Hit
 
     hits = [
-        Hit(DOCUMENT, "3M.pdf", page, f"3M_2018_10K | page {page}", text, page, None)
+        Hit(DOCUMENT, "3M.pdf", page, f"3M_2018_10K | page {page}", text, page, None, page - 61)
         for page, text in enumerate(passages, 61)
     ]
     checker = Checker(question, hits)
@@ -439,7 +439,7 @@ def test_numbers_in_headers():
     from app.search import Hit
 
     header = "Plan 7 | page 9 | v3 | page 62 | Costs | Phase 4"
-    checker = Checker("", [Hit(DOCUMENT, "a.pdf", 62, header, "", 1, None)])
+    checker = Checker("", [Hit(DOCUMENT, "a.pdf", 62, header, "", 1, None, 0)])
     checker.feed("It has 7, 9, 3 and 4 but 62.")
     assert checker.finish()[0]["numbers"] == ["3", "62"]  # v3 is a name
 
@@ -470,6 +470,7 @@ def test_events_of_an_answer(split):
             "document_id": str(DOCUMENT),
             "filename": "3M.pdf",
             "page": 62,
+            "passage": 1,
             "pieces": ["Total Company", "$ 1,577"],
             "found": True,
         },

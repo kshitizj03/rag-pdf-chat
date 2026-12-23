@@ -15,7 +15,7 @@ async def add(pool, document_id, *passages):
     async with pool.connection() as conn:
         await conn.cursor().executemany(
             "INSERT INTO passages (document_id, page, position, header, text, embedding)"
-            " VALUES (%s, %s, 0, 'header', %s, %s)",
+            " VALUES (%s, %s, 7, 'header', %s, %s)",
             [
                 (document_id, page, text, Vector(at(a)))
                 for page, (text, a) in enumerate(passages, 1)
@@ -47,9 +47,10 @@ async def test_merges_both_searches(pool, make_document):
     assert ranks[2] == (2, 2)
     assert ranks[1] == (1, None)
     assert ranks[3] == (None, 1)
-    assert (hits[0].document_id, hits[0].filename, hits[0].header) == (
+    assert (hits[0].document_id, hits[0].filename, hits[0].position, hits[0].header) == (
         document_id,
         "a.pdf",
+        7,
         "header",
     )
     assert hits[0].text == "second in both, turbine once among a few other words"

@@ -31,7 +31,7 @@ def cloudflare(base_url, **overrides):
 
 
 def hit(header, text):
-    return Hit(uuid4(), "a.pdf", 1, header, text, 1, None)
+    return Hit(uuid4(), "a.pdf", 1, header, text, 1, None, 0)
 
 
 async def collect(settings, messages=MESSAGES, **kwargs):
