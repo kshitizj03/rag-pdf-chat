@@ -45,14 +45,26 @@ class _TooMuchText(Exception):
 # _read_pages and from 1 by the two below it, which answer None for a page that isn't there
 
 
+def _shown_textpage(page, flags: int):
+    """The page's text placed, and so read, as the page is shown. /Rotate alone leaves it sideways.
+
+    Not remove_rotation(): that rewrites the page and drops its crop box.
+    """
+    return page.get_textpage(clip=page.rect, flags=flags, matrix=page.rotation_matrix)
+
+
 def _page_count(doc) -> int:
     return doc.page_count
 
 
 def _read_pages(doc, start: int, stop: int) -> list[str]:
+    import pymupdf
+
     texts, total = [], 0
     for i in range(start, stop):
-        texts.append(_clean(doc[i].get_text("text", sort=True)))
+        page = doc[i]
+        shown = _shown_textpage(page, pymupdf.TEXTFLAGS_TEXT)
+        texts.append(_clean(page.get_text("text", sort=True, textpage=shown)))
         total += len(texts[-1])
         if total > MAX_CHARACTERS:
             raise _TooMuchText
@@ -70,15 +82,15 @@ def _page_png(doc, number: int) -> bytes | None:
 
 
 def _page_words(doc, number: int) -> list[tuple[float, float, float, float, str]] | None:
+    import pymupdf
+
     if not 1 <= number <= doc.page_count:
         return None
     page = doc[number - 1]
-    if page.rotation:
-        # positions and reading order are wanted as the page is shown; this is never saved
-        page.remove_rotation()
     width, height = page.rect.width, page.rect.height
     words, total = [], 0
-    for x0, y0, x1, y1, word, *_ in page.get_text("words", sort=True):
+    shown = _shown_textpage(page, pymupdf.TEXTFLAGS_WORDS)
+    for x0, y0, x1, y1, word, *_ in page.get_text("words", sort=True, textpage=shown):
         word = _clean(word)
         total += len(word)
         if total > MAX_CHARACTERS:

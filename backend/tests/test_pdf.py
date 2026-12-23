@@ -265,3 +265,61 @@ def test_too_much_text_on_one_page_of_words(reader, pdf_file):
     with pytest.raises(BadPdf) as error:
         reader.page_words(path, 1)
     assert error.value.reason == "This PDF has too much text."
+
+
+TABLE = [
+    (x, y, cell)
+    for y, row in [
+        (100, ("Segment", "2021", "2020")),
+        (120, ("Total Company", "1,577", "1,420")),
+        (140, ("Health Care", "310", "295")),
+    ]
+    for x, cell in zip((72, 250, 350), row, strict=True)
+]
+
+
+@pytest.mark.parametrize("rotation", [90, 180, 270])
+def test_rotated_table_reads_row_by_row(reader, pdf_file, rotation):
+    [upright] = reader.read_pages(pdf_file(make_page(TABLE)), 0, 1)
+    path = pdf_file(make_page(TABLE, rotation))
+    [text] = reader.read_pages(path, 0, 1)
+    assert [line.split() for line in text.splitlines() if line] == [
+        ["Segment", "2021", "2020"],
+        ["Total", "Company", "1,577", "1,420"],
+        ["Health", "Care", "310", "295"],
+    ]
+    assert text == upright
+    # the highlight looks for words of the passage text among the word positions
+    assert [word[4] for word in reader.page_words(path, 1)] == text.split()
+
+
+@pytest.mark.parametrize("rotation", [0, 90, 180, 270])
+def test_words_of_a_cropped_page_are_where_the_picture_shows_them(reader, pdf_file, rotation):
+    with pymupdf.open(stream=make_page([(200, 300, "Revenue")], rotation)) as doc:
+        page = doc[0]
+        page.set_cropbox(page.mediabox + (40, 60, -90, -30))
+        path = pdf_file(doc.tobytes())
+    [(x0, y0, x1, y1, word)] = reader.page_words(path, 1)
+    assert word == "Revenue"
+    assert reader.read_pages(path, 0, 1)[0].split() == ["Revenue"]
+    image = pymupdf.Pixmap(reader.page_png(path, 1))
+    ink = [
+        (x / image.width, y / image.height)
+        for y in range(image.height)
+        for x in range(image.width)
+        if image.pixel(x, y)[0] < 128
+    ]
+    xs, ys = zip(*ink, strict=True)
+    # the box has room above and below the letters, so only the sides are tight
+    assert x0 == pytest.approx(min(xs), abs=0.01)
+    assert x1 == pytest.approx(max(xs), abs=0.01)
+    assert y0 - 0.005 <= min(ys) and max(ys) <= y1 + 0.005
+
+
+def test_upright_page_reads_as_the_library_reads_it(reader, pdf_file):
+    with pymupdf.open(stream=make_page(TABLE + [(72, 835, "below the crop")])) as doc:
+        page = doc[0]
+        page.set_cropbox(page.mediabox + (20, 30, -20, -40))
+        expected = page.get_text("text", sort=True)
+        path = pdf_file(doc.tobytes())
+    assert reader.read_pages(path, 0, 1) == [expected]
