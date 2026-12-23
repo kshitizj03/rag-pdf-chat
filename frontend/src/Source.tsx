@@ -84,11 +84,11 @@ export function Source({ opened, wide, onOpen, onClose, onPlace }: Props) {
     <>
       {!wide && <div ref={onPlace} />}
       <header className="flex items-start gap-3 px-4 pt-4 wide:px-6 wide:pt-5">
-        <div className="min-w-0 grow">
-          <h2 className="font-display text-2xl leading-tight font-medium">Page {citation.page}</h2>
+        <div className="min-w-0 grow wide:flex wide:items-baseline wide:gap-3 wide:pt-1">
+          <h2 className="shrink-0 font-medium">Page {citation.page}</h2>
           <p
             title={citation.filename ?? undefined}
-            className="line-clamp-2 text-sm text-mist [overflow-wrap:anywhere]"
+            className="line-clamp-2 text-[0.9375rem] text-desk-muted [overflow-wrap:anywhere]"
           >
             {citation.filename}
           </p>
@@ -113,7 +113,7 @@ export function Source({ opened, wide, onOpen, onClose, onPlace }: Props) {
         </button>
       </header>
       <div className="px-4 pt-3 pb-4 wide:px-6">
-        <p className="max-h-24 overflow-y-auto font-paper leading-snug [overflow-wrap:anywhere]">
+        <p className="max-h-34 overflow-y-auto pb-1 font-serif text-[1.375rem] leading-[1.2] wide:text-[1.6875rem] [overflow-wrap:anywhere]">
           <q>{quote}</q>
         </p>
         <div aria-live={opened.unasked ? "off" : "polite"} className="text-sm">
@@ -154,7 +154,7 @@ export function Source({ opened, wide, onOpen, onClose, onPlace }: Props) {
             className={`relative isolate mx-auto w-fit px-4 pb-4 wide:px-6 wide:pb-6 ${large ? "min-w-[180%]" : "min-w-full"}`}
           >
             <div className="relative bg-white shadow-page">
-              {!loaded && <p className="aspect-[17/22] p-6 text-soft">Loading the page</p>}
+              {!loaded && <p className="aspect-[17/22] p-6 text-black/70">Loading the page</p>}
               {image && (
                 <img
                   src={image}
@@ -216,10 +216,10 @@ function Blank() {
     <aside aria-label="Source" className="source items-center justify-center gap-6 p-8">
       <svg viewBox="0 0 170 220" aria-hidden="true" className="w-3/5 max-w-80 shadow-page">
         <path fill="#fff" d="M0 0h170v220H0z" />
-        <path fill="#14261e" d="M18 20h58v5H18z" />
+        <path fill="#1f2320" d="M18 20h58v5H18z" />
         <path fill="#ffe14d" d="M14 129h142v10H14z" />
         {rows.map((y, i) => (
-          <g key={y} fill={y === 132 ? "#14261e" : "#c3cec6"}>
+          <g key={y} fill={y === 132 ? "#1f2320" : "#c9cdc6"}>
             <path
               d={`M18 ${y}h${[62, 48, 70, 54, 40, 66][i % 6]}v4h-${[62, 48, 70, 54, 40, 66][i % 6]}z`}
             />
@@ -227,7 +227,7 @@ function Blank() {
           </g>
         ))}
       </svg>
-      <p className="max-w-72 text-center text-mist text-pretty">
+      <p className="max-w-72 text-center text-desk-muted text-pretty">
         Open a source in an answer to see its words highlighted on the page.
       </p>
     </aside>

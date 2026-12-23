@@ -125,10 +125,10 @@ export function Chat(props: Props) {
 
   return (
     <>
-      <div className="min-h-0 grow overflow-y-auto px-4 wide:px-8">
+      <div className="min-h-0 grow overflow-y-auto px-4 wide:px-8.5">
         <div className="mx-auto h-full max-w-[42rem]">
           {asked.length === 0 && documents.length > 0 && (
-            <p className="max-w-[32rem] pt-6 text-lg text-pretty text-soft [overflow-wrap:anywhere] wide:pt-16">
+            <p className="max-w-[32rem] pt-6 text-lg text-pretty text-muted [overflow-wrap:anywhere] wide:pt-16">
               {reading ? (
                 reading.status === "queued" ? (
                   `${reading.filename} is waiting to be read.`
@@ -149,9 +149,14 @@ export function Chat(props: Props) {
               // biome-ignore lint/suspicious/noArrayIndexKey: turns are only added at the end
               key={i}
               ref={showFromTop}
-              className="border-rule pt-6 pb-10 not-first:border-t last:min-h-full wide:pt-8"
+              className="border-line pt-6 pb-10 not-first:border-t last:min-h-full wide:pt-8"
             >
-              <h2 className="mb-3 font-display text-2xl leading-tight font-medium text-pretty break-words">
+              <h2
+                className={`mb-5 font-serif leading-[1.1] text-pretty break-words ${
+                  // a long one would push its answer out of sight
+                  question.length > 150 ? "text-2xl" : "text-[1.875rem] wide:text-[2.3125rem]"
+                }`}
+              >
                 {question}
               </h2>
               <AnswerText question={question} answer={answer} {...citing} />
@@ -171,21 +176,21 @@ export function Chat(props: Props) {
       <p id="answer-status" aria-live="polite" className="sr-only">
         {!error && last && statusOf(last)}
       </p>
-      <div className="border-t border-rule px-4 pt-4 pb-4 wide:px-8 wide:pb-6">
+      <div className="relative px-4 pt-3 pb-4 before:pointer-events-none before:absolute before:inset-x-4 before:bottom-full before:h-6 before:bg-linear-to-t before:from-paper wide:px-8.5 wide:pb-6">
         <div className="mx-auto max-w-[42rem]">
           {error && (
-            <p role="alert" className="mb-2 text-pencil">
+            <p role="alert" className="mb-2 text-problem">
               {error}
             </p>
           )}
-          <div className="question-box flex items-end gap-2 rounded-lg border border-line bg-white p-1.5">
+          <div className="question-box flex items-end gap-2 rounded-[11px] border-[1.5px] border-muted p-2">
             <textarea
               rows={1}
               aria-label="Your question"
               aria-describedby="searched"
               placeholder="Ask a question"
               maxLength={MAX_QUESTION}
-              className="field-sizing-content max-h-40 min-w-0 grow resize-none px-2.5 py-2 placeholder:text-soft focus:outline-none"
+              className="field-sizing-content max-h-40 min-w-0 grow resize-none px-2 py-2 placeholder:text-muted focus:outline-none"
               value={draft}
               onChange={(event) => setDraft(event.target.value)}
               onKeyDown={onKeyDown}
@@ -201,7 +206,7 @@ export function Chat(props: Props) {
               {streaming ? "Stop" : "Ask"}
             </button>
           </div>
-          <p id="searched" className="mt-2 text-sm text-soft">
+          <p id="searched" className="mt-2 text-sm text-muted">
             {whatIsSearched(documents, searched.length)}
           </p>
         </div>
@@ -246,7 +251,7 @@ function AnswerText({ question, answer, ...citing }: Citing & Asked) {
   return (
     <>
       {sentences.length > 0 && (
-        <p className="text-[1.0625rem] leading-[1.75] break-words whitespace-pre-wrap">
+        <p className="text-lg leading-[1.75] break-words whitespace-pre-wrap">
           {sentences.map((sentence, i) => (
             // biome-ignore lint/suspicious/noArrayIndexKey: sentences are only added at the end
             <SentenceText key={i} sentence={sentence} {...citing} />
@@ -255,18 +260,18 @@ function AnswerText({ question, answer, ...citing }: Citing & Asked) {
         </p>
       )}
       {state === "streaming" && sentences.length === 0 && (
-        <p className="text-soft motion-safe:animate-pulse">
+        <p className="text-muted motion-safe:animate-pulse">
           {trace ? "Reading the passages found" : "Searching the documents"}
         </p>
       )}
-      {state === "stopped" && <p className="mt-3 text-soft">Stopped.</p>}
+      {state === "stopped" && <p className="mt-3 text-muted">Stopped.</p>}
       {state === "error" && (
-        <p role="alert" className="mt-3 text-pencil">
+        <p role="alert" className="mt-3 text-problem">
           {requestId ? `${error} (Request ${requestId})` : error}
         </p>
       )}
       {sentences.length > 0 && (
-        <p className="mt-4 text-sm text-pretty text-soft">
+        <p className="mt-5 text-[0.90625rem] text-pretty text-muted">
           Quotes are checked word for word. Whether they support the claim is not.
         </p>
       )}
@@ -283,7 +288,7 @@ function SentenceText({ sentence, opened, onOpen }: Citing & { sentence: Sentenc
         if (part.type === "text") return <span key={i}>{part.text}</span>;
         if (part.type === "sum") {
           return (
-            <span key={i} className="note text-blotter">
+            <span key={i} className="note">
               {sumText(part.expression)}
             </span>
           );
@@ -356,18 +361,18 @@ function Found({ question, trace, ms }: { question: string; trace: Trace; ms: An
   ].filter((time) => !!time) as [string, number][];
   return (
     <details className="mt-3 text-sm">
-      <summary className="w-fit cursor-pointer py-1 text-blotter underline-offset-4 hover:underline">
+      <summary className="w-fit cursor-pointer py-1 text-[0.9375rem] font-medium underline-offset-4 hover:underline">
         How this was found{ms && ` (${duration(ms.total)})`}
       </summary>
       <div className="mt-2 flex flex-col gap-4">
         {rewritten && (
           <p>
-            <span className="text-soft">Searched for: </span>
+            <span className="text-muted">Searched for: </span>
             <span className="break-words">{trace.question}</span>
           </p>
         )}
         <table className="w-full border-collapse text-left [&_td]:py-1 [&_td]:pr-4">
-          <thead className="align-bottom text-soft">
+          <thead className="align-bottom text-muted">
             <tr>
               <th className="font-normal">Document</th>
               <th className="w-12 font-normal">Page</th>
@@ -392,7 +397,7 @@ function Found({ question, trace, ms }: { question: string; trace: Trace; ms: An
         <dl className="grid w-fit grid-cols-[auto_auto] gap-x-6 gap-y-1">
           {times.map(([step, time]) => (
             <div key={step} className="contents">
-              <dt className="text-soft">{step}</dt>
+              <dt className="text-muted">{step}</dt>
               <dd className="text-right">{duration(time)}</dd>
             </div>
           ))}
