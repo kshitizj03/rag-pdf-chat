@@ -4,7 +4,7 @@ import ast
 import operator
 import re
 import unicodedata
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from decimal import Decimal
@@ -94,7 +94,7 @@ def _locate(
 
     # From the last piece to the first, the places from which the rest of the quote can be found.
     # Trying every combination instead would take forever on a row of "$ ... $ ... $".
-    following = None
+    following, found = None, []
     for piece in reversed(wanted):
         places = []
         start = body.find(piece)
@@ -116,13 +116,35 @@ def _locate(
         if not places:
             return None
         following = places
+        found.insert(0, places)
 
     # The pieces that stand closest together: in a table, the label of the figure's own row
-    spans, place = [], min(following, key=lambda place: place[3] - place[0])
-    while place:
-        spans.append(place[1])
-        place = place[2]
-    return spans
+    chain = [min(following, key=lambda place: place[3] - place[0])]
+    while chain[-1][2]:
+        chain.append(chain[-1][2])
+    _move_later(chain, found, [len(piece) for piece in wanted], lines, max_skipped_lines)
+    return [place[1] for place in chain]
+
+
+def _move_later(chain, found, sizes, lines, max_skipped_lines) -> None:
+    """Move each piece between the first and the last as near to the one after it as it can be."""
+    # first the places that can be reached from the first piece, so that none moves out of reach
+    reachable = [chain[:1]]
+    for k in range(1, len(chain) - 1):
+        before, size, places, i = reachable[-1], sizes[k - 1], [], 0
+        for place in found[k]:
+            while i < len(before) and before[i][0] + size <= place[0]:
+                i += 1
+            if i and (
+                max_skipped_lines is None
+                or lines[place[0]] - lines[before[i - 1][0] + size - 1] - 1 <= max_skipped_lines
+            ):
+                places.append(place)
+        reachable.append(places)
+    for k in range(len(chain) - 2, 0, -1):
+        last_start = chain[k + 1][0] - sizes[k]
+        i = bisect_right(reachable[k], last_start, key=lambda place: place[0])
+        chain[k] = reachable[k][i - 1]
 
 
 DIGITS = r"(?>[0-9]{1,3}(?:,[0-9]{2,3})*,[0-9]{3}(?![0-9])|[0-9]+)(?:\.[0-9]++)?+"
