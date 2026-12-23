@@ -136,6 +136,7 @@ SHORT_SCALES = {"k": 3, "m": 6, "mm": 6, "mn": 6, "b": 9, "bn": 9, "t": 12}
 PERCENT = {"%", "percent", "percentage", "point", "points"}
 OTHER_UNITS = {"x", "bp", "bps"}
 SHARES_UNIT = re.compile(rf"[\s,]*(?:,|to|and|[{DASHES}-])\s*")
+NOT_PERCENT = re.compile(rf"\s*,|\s+[{DASHES}-]")
 MONTHS = "Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec"
 MONTH_END = r"(?:uary|ruary|ch|il|e|y|ust|t|tember|ober|ember)?\b"
 DATE = re.compile(
@@ -173,11 +174,11 @@ def _read_numbers(text: str) -> Iterator[Number]:
             scale = SHORT_SCALES.get(unit)
         percent = unit in PERCENT
         has_unit = scale is not None or percent
-        # 3M, Q4 and 10-K are names, but not FY2018, 99.9M or $3M
+        # 3M, Q4, 10-K and 10b-5 are names, but not FY2018, 99.9M or $3M
         if digits.isdigit() and not m["currency"] and not YEAR.fullmatch(digits):
             if m["name"] or (m["code"] and not word and not m["gap"]):
                 continue
-            if attached and (word in ("M", "K") or not (has_unit or unit in OTHER_UNITS)):
+            if attached and (unit in ("k", "m", "b", "t") or not (has_unit or unit in OTHER_UNITS)):
                 continue
         yield Number(
             digits,
@@ -205,7 +206,9 @@ def _numbers(text: str) -> list[Number]:
             and (this.currency or not following.currency)
             and SHARES_UNIT.fullmatch(text, this.span[1], following.span[0])
         ):
-            percent = following.percent and not this.currency
+            # "22 to 23%", but not "0.048, 4.8%" or the cells of "503 - 4.8%"
+            apart = NOT_PERCENT.match(text, this.span[1])
+            percent = following.percent and not this.currency and not apart
             numbers[i] = replace(this, scale=following.scale, percent=percent)
     return numbers
 
@@ -309,16 +312,18 @@ def _calculate(expression: str, quoted: dict[Decimal, set[int | None]]) -> Sourc
     )
     if equals:
         results = list(_read_numbers(stated))
-        if len(results) != 1 or stated[slice(*results[0].span)] != stated.strip():
+        if len(results) != 1 or not _supports(source, results[0]):
             return None
-        if not _supports(source, results[0]):
-            return None
+        start, end = results[0].span
+        if stated[:start].strip() or not re.fullmatch(r"\s*[^\W\d_]*\s*", stated[end:]):
+            return None  # only a word such as "days" may follow
     return source
 
 
 CITATION = re.compile(r"\[\s*+([0-9]++)\s*+[,:]?\s*+[\"“”„](.*)", re.DOTALL)
 SUM = re.compile(r"\[\s*+=")
 UNDECIDED = re.compile(rf"\[[\s0-9.,:+*/×÷()$€£₹%={DASHES}-]*+\]?")
+OPERATOR = re.compile(rf"[+*/×÷{DASHES}-]")
 
 SENTENCE_END = re.compile(r"[.!?][\"'”’)\]*_]*$")
 # ponytail: "He joined Acme Inc. The company grew" stays one sentence, which only makes the
@@ -376,6 +381,7 @@ class Checker:
     def _start_sentence(self) -> None:
         self.sentence = ""
         self.space_before_marker = ""
+        self.sentence_over = False  # its full stop stands before a bracket
         self.has_source = False
         self.open_sums: list[str] = []
         self.sums_tried = 0
@@ -408,6 +414,17 @@ class Checker:
             complete = closed
         elif UNDECIDED.fullmatch(marker) and (not closed or self._check_sum(marker[1:-1].strip())):
             complete = closed
+        elif PASSAGE_NUMBERS.fullmatch(marker) or (
+            closed and UNDECIDED.fullmatch(marker) and OPERATOR.search(marker)
+        ):
+            # Perhaps a sum before its quotes. Nobody knows yet, so it is shown, but may still
+            # count. After a full stop it belongs to the sentence before it, as a marker does.
+            self.marker = ""
+            self.open_sums.append(marker[1:-1].strip())
+            over = self._starts_sentence("[")
+            self._add(marker)
+            self.sentence_over = over
+            return
         else:
             self.marker = ""
             self._show("[")
@@ -464,11 +481,13 @@ class Checker:
 
     def _check_sum(self, expression: str) -> bool:
         """Accept a sum of quoted numbers if the sentence states its result."""
-        self.sums_tried += 1
-        if self.sums_tried > MAX_SUMS:
+        if self.sums_tried == MAX_SUMS:
             return False
         source = _calculate(expression, self.quoted)
-        results = source and [n for n in self._stated() if _supports(source, n)]
+        if source is None:
+            return False
+        self.sums_tried += 1
+        results = [n for n in self._stated() if _supports(source, n)]
         if not results:
             return False
         self.sources.add(source)
@@ -484,10 +503,14 @@ class Checker:
         return [number for number in _numbers(text) if number.start not in days]
 
     def _show(self, c: str) -> None:
-        if self.sentence and self._starts_sentence(c):
+        if self._starts_sentence(c):
             self._end_sentence()
-        text = self.space + c
+        self._add(c)
+
+    def _add(self, text: str) -> None:
+        text = self.space + text
         self.space = self.space_before_marker = ""
+        self.sentence_over = False
         self.sentence += text
         if self.events and self.events[-1]["type"] == "token":
             self.events[-1]["text"] += text
@@ -495,7 +518,9 @@ class Checker:
             self.events.append({"type": "token", "text": text})
 
     def _starts_sentence(self, c: str) -> bool:
-        if "\n" in self.space:
+        if not self.sentence:
+            return False
+        if "\n" in self.space or (self.sentence_over and c not in ".,;:!?)%"):
             return True
         if not (self.space or self.space_before_marker) or c.islower() or c in ".,;:!?)%":
             return False
