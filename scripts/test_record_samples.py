@@ -63,8 +63,7 @@ class StandIn(BaseHTTPRequestHandler):
         if self.headers["Authorization"] != "Bearer t":
             return self.reply({"detail": "Missing or unknown token."}, 401)
         if self.path == "/api/documents":
-            private = REPORT | {"id": "mine", "shared": False}
-            return self.reply([REPORT, private])
+            return self.reply(self.server.documents)
         if self.path == "/api/questions":
             events = [dict(event) for event in self.server.answers[body["question"]]]
             lines = [f"event: {event.pop('type')}\ndata: {json.dumps(event)}\n\n" for event in events]
@@ -82,6 +81,7 @@ class RecordSamples(unittest.TestCase):
         (self.out / "old-1.png").write_bytes(b"old")
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), StandIn)
         self.server.seen, self.server.boxes = [], [BOX]
+        self.server.documents = [REPORT, REPORT | {"id": "mine", "shared": False}]
         self.server.answers = {
             "Capex?": answer("It was 4.8%", citation(), citation(number=2, pieces=["Total"])),
             "Tesla?": answer("The documents don't say.", declined=True),
