@@ -35,6 +35,7 @@ REWRITE_SECONDS = 20  # nobody notices a visitor leaving before the stream start
 STREAM_SECONDS = 120  # the model has 90 of them, not counting the time a slow visitor takes
 MAX_BODY_BYTES = 256 * 1024  # more than the longest valid request
 UNAVAILABLE = "The answer model isn't available right now. Try again later."
+NOT_SET_UP = "No answer model is set up. See the README."
 
 log = logging.getLogger(__name__)
 router = APIRouter()
@@ -76,6 +77,9 @@ class _EventStream(StreamingResponse):
 @router.post("/api/questions", max_body_size=MAX_BODY_BYTES)
 async def ask(request: Request, body: Ask, visitor_id: int = Depends(current_visitor)):
     settings, pool = request.app.state.settings, request.app.state.pool
+    if not _is_set_up(settings):
+        log.error("no question can be answered: the values for a model are missing")
+        raise HTTPException(503, NOT_SET_UP)
     started = time.monotonic()
     async with pool.connection() as conn, conn.transaction():
         ready = await _ready_documents(conn, visitor_id, body.document_ids)
@@ -101,10 +105,18 @@ async def ask(request: Request, body: Ask, visitor_id: int = Depends(current_vis
         "embed": _ms(embedding, searching),
         "search": _ms(searching),
     }
+    typed = "\n".join([*(turn.question for turn in body.history), body.question])
     return _EventStream(
-        _answer(question, hits, ms, started, settings),
+        _answer(question, typed, hits, ms, started, settings),
         headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
     )
+
+
+def _is_set_up(settings: Settings) -> bool:
+    """Whether both models have the values they need, so that no question is sent for nothing."""
+    account, token = settings.cloudflare_account_id, settings.cloudflare_api_token
+    answers = settings.llm_base_url or (account and (settings.llm_api_key or token))
+    return bool(answers and (settings.embed_backend == "local" or (account and token)))
 
 
 async def _ready_documents(
@@ -147,8 +159,14 @@ async def _standalone(body: Ask, settings: Settings) -> str:
 
 
 async def _answer(
-    question: str, hits: list[Hit], ms: dict[str, int], started: float, settings: Settings
+    question: str,
+    typed: str,
+    hits: list[Hit],
+    ms: dict[str, int],
+    started: float,
+    settings: Settings,
 ) -> AsyncIterator[str]:
+    """`typed` is what the visitor wrote: a number that only the rewrite has proves nothing."""
     request_id = str(uuid4())
     outcome = "stopped early"  # unless something below says otherwise
     usage, times = {}, {}
@@ -164,7 +182,7 @@ async def _answer(
             for hit in hits
         ]
         yield _event("trace", question=question, hits=found, ms=ms)
-        checker = Checker(question, hits)
+        checker = Checker(typed, hits)
         messages = answer_messages(question, hits)
         async with aclosing(stream_chat(messages, settings, usage=usage)) as pieces:
             async for piece in pieces:

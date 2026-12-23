@@ -565,7 +565,7 @@ async def test_bad_request_is_422_and_not_repeated(
     make_client, visitor, document, pool, caplog, body
 ):
     caplog.set_level(logging.DEBUG, "app")
-    client = await make_client(**using("http://127.0.0.1:9"))  # nothing listens there
+    client = await make_client()
     headers, _ = await visitor()
     headers["Content-Type"] = "application/json"
 
@@ -579,7 +579,7 @@ async def test_bad_request_is_422_and_not_repeated(
 
 
 async def test_huge_request_is_refused(make_client, visitor):
-    client = await make_client(**using("http://127.0.0.1:9"))
+    client = await make_client()
     headers, _ = await visitor()
 
     response = await client.post(
@@ -694,6 +694,71 @@ async def test_unexpected_error_before_the_answer_is_logged_without_text(
     assert response.status_code == 500
     assert response.json()["request_id"] in caplog.text and "RuntimeError at " in caplog.text
     assert "secret" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "missing",
+    [
+        {"cloudflare_account_id": "", "cloudflare_api_token": ""},
+        {"cloudflare_account_id": ""},
+        {"cloudflare_api_token": ""},
+        {"cloudflare_api_token": "", "llm_base_url": "http://127.0.0.1:9"},  # for the embeddings
+    ],
+    ids=["nothing", "no-account", "no-token", "no-token-to-embed"],
+)
+async def test_without_a_model_nothing_is_sent_or_counted(
+    make_client, visitor, fake_ai, document, pool, model, monkeypatch, caplog, missing
+):
+    embedded = []
+    monkeypatch.setattr(questions, "embed", lambda *args: embedded.append(args))
+    client = await make_client(**using(fake_ai()) | missing)
+    headers, _ = await visitor()
+
+    response = await client.post("/api/questions", headers=headers, json=ASK | {"history": HISTORY})
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == "No answer model is set up. See the README."
+    assert model.calls == embedded == []
+    assert await count(pool, "usage_events WHERE kind <> 'visitor'") == 0
+    assert [r.levelname for r in caplog.records if r.name == "app.questions"] == ["ERROR"]
+    assert "secret" not in caplog.text
+
+
+async def test_another_provider_needs_no_cloudflare_values(make_client, visitor, fake_ai, document):
+    client = await make_client(llm_base_url=f"{fake_ai()}/v1", llm_api_key="key")
+    headers, _ = await visitor()
+
+    response = await client.post("/api/questions", headers=headers, json=ASK)
+
+    assert names(parse(response.text))[-1] == "done"
+
+
+async def test_checker_gets_what_the_visitor_typed(
+    make_client, visitor, fake_ai, document, model, monkeypatch
+):
+    """A number that the rewrite takes from an earlier answer isn't the visitor's."""
+    client = await make_client(**using(fake_ai()))
+    headers, _ = await visitor()
+    given = []
+    checker = questions.Checker
+
+    def spy(question, hits):
+        given.append(question)
+        return checker(question, hits)
+
+    monkeypatch.setattr(questions, "Checker", spy)
+    history = [{"question": "first?", "answer": "5"}, {"question": "second?", "answer": "6"}]
+    response = await client.post(
+        "/api/questions", headers=headers, json={"question": "third?", "history": history}
+    )
+
+    assert given == ["first?\nsecond?\nthird?"]
+    assert parse(response.text)[0][1]["question"] == "THIRD?"
+    assert model.calls[-1][-1]["content"].endswith("Question: THIRD?")
+
+
+def test_tests_cannot_reach_the_real_provider():
+    assert Settings(database_url="unused").cloudflare_base_url == "http://127.0.0.1:9"
 
 
 @pytest.mark.parametrize("value, expected", [("", None), ("{}", {}), ('{"a": 1}', {"a": 1})])

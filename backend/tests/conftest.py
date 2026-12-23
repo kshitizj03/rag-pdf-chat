@@ -12,6 +12,14 @@ import pytest
 from psycopg.conninfo import make_conninfo
 
 
+@pytest.fixture(autouse=True)
+def no_real_provider(request, monkeypatch):
+    """Nothing listens there. A test that needs a provider names its own, and only `live` ones
+    reach the real one."""
+    if not request.node.get_closest_marker("live"):
+        monkeypatch.setenv("CLOUDFLARE_BASE_URL", "http://127.0.0.1:9")
+
+
 @pytest.fixture
 async def database_url():
     server = os.environ["TEST_DATABASE_URL"]
