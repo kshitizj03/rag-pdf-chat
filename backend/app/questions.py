@@ -25,7 +25,13 @@ from app.citations import Checker
 from app.config import Settings
 from app.embed import ProviderUnavailable, embed
 from app.limits import client_ip, record
-from app.llm import HISTORY_TURNS, answer_messages, rewrite_messages, stream_chat
+from app.llm import (
+    HISTORY_TURNS,
+    AnswerCut,
+    answer_messages,
+    rewrite_messages,
+    stream_chat,
+)
 from app.logs import describe
 from app.search import Hit, search
 from app.visitors import current_visitor, visible_documents
@@ -35,6 +41,7 @@ STREAM_SECONDS = 120  # the model has 90 of them, not counting the time a slow v
 LAST_EVENT_SECONDS = 10  # on top, for the `error` event to reach a visitor who still reads
 MAX_BODY_BYTES = 256 * 1024  # more than the longest valid request
 UNAVAILABLE = "The answer model isn't available right now. Try again later."
+CUT_OFF = "The answer was cut off before its end. Ask again, or ask for less at once."
 NOT_SET_UP = "No answer model is set up. See the README."
 
 log = logging.getLogger(__name__)
@@ -202,6 +209,9 @@ async def _answer(
         times["total"] = _ms(started)
         outcome = "answered"
         yield _event(**done, ms=times)
+    except AnswerCut:
+        outcome = "cut off"
+        yield _event("error", detail=CUT_OFF, request_id=request_id)
     except ProviderUnavailable as error:
         outcome = f"unavailable ({error})"
         yield _event("error", detail=UNAVAILABLE, request_id=request_id)

@@ -14,6 +14,7 @@ import uvicorn
 from app import questions
 from app.config import Settings
 from app.embed import ProviderUnavailable
+from app.llm import AnswerCut
 from tests.test_documents import count
 from tests.test_llm import open_requests
 from tests.test_search import add
@@ -429,6 +430,25 @@ async def test_model_that_fails_halfway_keeps_the_pieces(make_client, visitor, f
     events = parse(response.text)
     assert text(events).strip() == "one two three"
     assert events[-1][0] == "error" and events[-1][1]["detail"] == UNAVAILABLE
+
+
+async def test_answer_that_is_cut_off_says_so(make_client, visitor, fake_ai, document, model):
+    client = await make_client(**using(fake_ai()))
+    headers, _ = await visitor()
+
+    async def reply(messages):
+        yield "one two"
+        raise AnswerCut("the model's answer was cut off")
+
+    model.reply = reply
+    response = await client.post("/api/questions", headers=headers, json=ASK)
+
+    events = parse(response.text)
+    assert text(events) == "one two" and names(events)[-1] == "error"
+    assert "done" not in names(events)
+    assert events[-1][1]["detail"] == (
+        "The answer was cut off before its end. Ask again, or ask for less at once."
+    )
 
 
 async def test_embedding_that_is_away_is_503(make_client, visitor, fake_ai, document, model):
