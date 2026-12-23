@@ -33,8 +33,25 @@ const API = import.meta.env.VITE_API_URL;
 const TOKEN = "visitor-token";
 /** How long a tab waits while another one creates the visitor. */
 const LOCK_WAIT_MS = 10_000;
+/** The host keeps a request while the server starts, but one that is lost must not use up the time. */
+const HEALTH_WAIT_MS = 30_000;
 /** Only set if the token could not be stored. */
 let unstored: string | undefined;
+
+/** Whether it answers and has its database. */
+export async function isAwake(signal: AbortSignal): Promise<boolean> {
+  // not AbortSignal.any, which browsers have only since 2024
+  const request = new AbortController();
+  const stop = () => request.abort();
+  signal.addEventListener("abort", stop);
+  const timer = setTimeout(stop, HEALTH_WAIT_MS);
+  const init: RequestInit = { signal: request.signal, cache: "no-store" };
+  // only what the request itself throws means that nobody answers
+  const response = await fetch(`${API}/api/health`, init).catch(() => null);
+  clearTimeout(timer);
+  signal.removeEventListener("abort", stop);
+  return !!response?.ok;
+}
 
 export async function listDocuments(): Promise<Document[]> {
   return (await request("/api/documents")).json();

@@ -8,12 +8,19 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { ApiError, type Document, deleteDocument, listDocuments, uploadDocument } from "./api";
+import type { Server } from "./server";
 
 const POLL_MS = 2000;
 const MAX_MB = Number(import.meta.env.VITE_MAX_UPLOAD_MB);
+const FATE =
+  "Passages are sent to Cloudflare to be processed. Files are deleted from our database after 24" +
+  " hours, or at once when you delete them. Your browser may keep page images for up to a day.";
 const WAIT = "Wait until the last upload or deletion is finished.";
 
 type Props = {
+  /** The start screen, which has the upload but not the list. */
+  start: boolean;
+  server: Server;
   /** null until the first answer */
   documents: Document[] | null;
   onDocuments: Dispatch<SetStateAction<Document[] | null>>;
@@ -30,7 +37,8 @@ type Props = {
 };
 
 export function Documents(props: Props) {
-  const { documents, onDocuments, unticked, onUnticked, place, questions, gone } = props;
+  const { start, server, documents, onDocuments, unticked, onUnticked } = props;
+  const { place, questions, gone } = props;
   const [listError, setListError] = useState("");
   const [error, setError] = useState("");
   const [pending, setPending] = useState("");
@@ -57,8 +65,8 @@ export function Documents(props: Props) {
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: again when a document is gone
   useEffect(() => {
-    refresh();
-  }, [refresh, gone]);
+    if (server === "ready") refresh();
+  }, [server, refresh, gone]);
 
   const reading = documents?.filter(({ status }) => status === "queued" || status === "processing");
   const busy = !!reading?.length;
@@ -129,9 +137,17 @@ export function Documents(props: Props) {
     await refresh();
   }
 
+  // while the page is only just checking, the server is most likely awake
+  const refused =
+    server === "starting"
+      ? "You can upload a PDF as soon as the server has started."
+      : server === "away"
+        ? "Uploads aren't available right now."
+        : pending && WAIT;
+
   async function upload(files: File[]) {
     if (files.length === 0) return;
-    if (pending) return setError(WAIT);
+    if (refused) return setError(refused);
     const [file] = files;
     if (files.length > 1) return setError("Drop one PDF at a time.");
     if (file.size > MAX_MB * 1024 * 1024) {
@@ -191,8 +207,12 @@ export function Documents(props: Props) {
     onUnticked(next);
   }
 
+  // a refusal that isn't true any more
+  // biome-ignore lint/correctness/useExhaustiveDependencies: when the server has started
+  useEffect(() => setError(""), [server]);
+
   const listProblem = listError && (
-    <p role={listErrorMoved ? undefined : "alert"} className="text-sm text-pencil">
+    <p role={listErrorMoved ? undefined : "alert"} className="text-sm text-problem">
       {listError}{" "}
       <button type="button" className="underline" onClick={refresh}>
         Try again
@@ -200,7 +220,7 @@ export function Documents(props: Props) {
     </p>
   );
   const problem = error && (
-    <p role="alert" className="text-sm text-pencil">
+    <p role="alert" className="text-sm text-problem">
       {error}
     </p>
   );
@@ -214,18 +234,20 @@ export function Documents(props: Props) {
 
   return (
     <section aria-labelledby="documents" className="flex flex-col gap-5">
-      <h2 id="documents" ref={heading} tabIndex={-1} className="font-display text-lg font-medium">
+      <h2 id="documents" ref={heading} tabIndex={-1} className="font-medium">
         Documents
       </h2>
 
-      {documents === null && !listError && <p>Loading...</p>}
-      <ul className="flex flex-col gap-3">
+      {!start && documents === null && !listError && (
+        <p>{server === "away" ? "Not available right now." : "Loading..."}</p>
+      )}
+      <ul className="flex flex-col gap-3" hidden={start}>
         {documents?.map((item) => (
           <li key={item.id} className="flex items-start gap-2">
-            <label className="flex min-w-0 grow items-start gap-2">
+            <label className="flex min-w-0 grow items-start gap-2.5">
               <input
                 type="checkbox"
-                className="mt-1 size-4 shrink-0 accent-blotter aria-disabled:opacity-50"
+                className="mt-0.5 size-[1.0625rem] shrink-0 accent-ink aria-disabled:opacity-50"
                 aria-label={item.filename}
                 aria-describedby={`status-${item.id}`}
                 // not disabled, which Tab would skip together with the progress
@@ -240,7 +262,7 @@ export function Documents(props: Props) {
                 >
                   {item.filename}
                 </span>
-                <span id={`status-${item.id}`} className="block text-sm text-soft">
+                <span id={`status-${item.id}`} className="block text-sm text-muted">
                   {progress(item)}
                 </span>
               </span>
@@ -248,7 +270,7 @@ export function Documents(props: Props) {
             {!item.shared && (
               <button
                 type="button"
-                className="shrink-0 cursor-pointer text-sm text-soft underline underline-offset-2 hover:text-ink aria-disabled:cursor-default aria-disabled:no-underline"
+                className="shrink-0 cursor-pointer text-sm text-muted underline underline-offset-2 hover:text-ink aria-disabled:cursor-default aria-disabled:no-underline"
                 aria-label={`Delete ${item.filename}`}
                 aria-disabled={pending !== ""}
                 onClick={(event) => remove(item, event.currentTarget)}
@@ -262,7 +284,7 @@ export function Documents(props: Props) {
       {!hidden && listProblem}
       {place &&
         createPortal(
-          <div className="mx-auto my-2 flex w-[calc(100%-2rem)] max-w-[42rem] flex-col gap-1 rounded-md bg-pad px-3 py-2 text-sm text-ink [overflow-wrap:anywhere] empty:hidden">
+          <div className="mx-auto my-2 flex w-[calc(100%-2rem)] max-w-[42rem] flex-col gap-1 rounded-md bg-panel px-3 py-2 text-sm text-ink [overflow-wrap:anywhere] empty:hidden [&_:focus-visible]:outline-ink">
             {[...news].map((text) => text && <p key={text}>{text}</p>)}
             {problem}
             {listProblem}
@@ -270,7 +292,7 @@ export function Documents(props: Props) {
           place,
         )}
 
-      <div className="flex flex-col gap-2">
+      <div className="upload">
         <input
           ref={input}
           type="file"
@@ -283,14 +305,14 @@ export function Documents(props: Props) {
         />
         <button
           type="button"
-          className={`self-start ${documents?.length ? "button-quiet" : "button"}`}
+          className={`self-start ${start || documents?.length === 0 ? "button" : "button-quiet"}`}
           aria-describedby="upload-notice"
-          aria-disabled={pending !== ""}
-          onClick={() => (pending ? setError(WAIT) : input.current?.click())}
+          aria-disabled={refused !== ""}
+          onClick={() => (refused ? setError(refused) : input.current?.click())}
         >
           Upload a PDF
         </button>
-        <p className="text-sm break-words">{pending}</p>
+        <p className="text-sm break-words empty:hidden">{pending}</p>
         {/* a closed drawer would silence it */}
         {createPortal(
           <p role="status" className="sr-only">
@@ -299,11 +321,19 @@ export function Documents(props: Props) {
           document.body,
         )}
         {!hidden && problem}
-        <p id="upload-notice" className="max-w-[36rem] text-sm text-soft">
-          Or drop one anywhere on this page, up to {MAX_MB} MB. Use public documents only: passages
-          are sent to Cloudflare to be processed. Files are deleted from our database after 24
-          hours, or at once when you delete them. Your browser may keep page images for up to a day.
-        </p>
+        <div id="upload-notice" className="max-w-[36rem] text-sm text-muted">
+          Or drop one on this page, up to {MAX_MB} MB. Use public documents only.{" "}
+          {start ? (
+            <details>
+              <summary className="w-fit cursor-pointer underline-offset-4 hover:underline">
+                What happens to my file?
+              </summary>
+              {FATE}
+            </details>
+          ) : (
+            FATE
+          )}
+        </div>
       </div>
     </section>
   );

@@ -1,27 +1,29 @@
-import {
-  type Dispatch,
-  type KeyboardEvent,
-  type SetStateAction,
-  useEffect,
-  useRef,
-  useState,
-} from "react";
+import { type Dispatch, type Ref, type SetStateAction, useEffect, useRef, useState } from "react";
 import {
   type Answer,
   applyEvent,
   type Citation,
+  firstFound,
   NEW_ANSWER,
   type Part,
   type Sentence,
   type Trace,
 } from "./answer";
-import { ApiError, ask, type Document } from "./api";
+import { ApiError, ask, type Document, type Turn } from "./api";
 import { describe, progress } from "./Documents";
+import { QuestionBox } from "./QuestionBox";
+import { SampleList, TryAgain } from "./Start";
+import { canBeAsked, exampleReports, SAMPLES, type Sample } from "./samples";
+import { SERVER_NEWS, type Server } from "./server";
 
 const HISTORY_TURNS = 3;
-const MAX_QUESTION = 500;
 
-export type Asked = { question: string; answer: Answer };
+export type Asked = {
+  question: string;
+  answer: Answer;
+  /** Where a recorded answer comes from. It is never shown without saying so. */
+  sample?: Sample;
+};
 
 type Citing = {
   /** The citation whose page is open. */
@@ -30,7 +32,17 @@ type Citing = {
 };
 
 type Props = Citing & {
-  documents: Document[];
+  server: Server;
+  /** Asks the server again after it was given up. */
+  onTryAgain: () => void;
+  /** What scrolls. It can take the focus, as anything around it would keep Page Down from it. */
+  scroller: Ref<HTMLDivElement>;
+  draft: string;
+  onDraft: Dispatch<SetStateAction<string>>;
+  /** The draft has been sent already, on the start screen. */
+  askNow: boolean;
+  /** null until the first list */
+  documents: Document[] | null;
   unticked: ReadonlySet<string>;
   asked: Asked[];
   onAsked: Dispatch<SetStateAction<Asked[]>>;
@@ -38,12 +50,15 @@ type Props = Citing & {
   onGone: () => void;
   /** A complete answer, unless the reader has opened or closed a source while it ran. */
   onAnswered: (firstFound: Citation) => void;
+  onSample: (sample: Sample) => void;
 };
 
 export function Chat(props: Props) {
-  const { documents, unticked, asked, onAsked, onGone, onAnswered, ...citing } = props;
-  const [draft, setDraft] = useState("");
+  const { server, unticked, asked, onAsked, onGone, onAnswered, onSample, ...rest } = props;
+  const { onTryAgain, scroller, draft, onDraft, askNow, documents: list, ...citing } = rest;
+  const documents = list ?? [];
   const [error, setError] = useState("");
+  const [away, setAway] = useState(false); // a limit is reached, or the server or its model is away
   const running = useRef<AbortController>(null);
   useEffect(() => () => running.current?.abort(), []);
   const sourceChanged = useRef(false);
@@ -69,66 +84,112 @@ export function Chat(props: Props) {
 
   async function submit() {
     const question = draft.trim();
-    if (!question || streaming || searched.length === 0) return;
+    onDraft("");
+    const history = asked
+      .filter(({ answer }) => answer.state === "done") // a part of one explains nothing
+      .filter(
+        ({ question, sample }, _, done) =>
+          // asked live too, its live answer is enough
+          !sample || !done.some((turn) => !turn.sample && turn.question === question),
+      )
+      .map(({ question, answer }) => ({ question, answer: textOf(answer) }))
+      .filter(({ answer }) => answer)
+      .slice(-HISTORY_TURNS);
+    if (!(await send(question, history, searched))) onDraft((draft) => draft || question);
+  }
+
+  // In development strict mode runs this twice and the question is sent twice, the first one
+  // cancelled at once by the effect above. The built site has no such second run.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: once, when the chat appears
+  useEffect(() => {
+    if (askNow) submit();
+  }, []);
+
+  /** False if the question was refused. */
+  async function send(question: string, history: Turn[], searched: Document[]): Promise<boolean> {
     const controller = new AbortController();
     running.current = controller;
     const { signal } = controller;
-    setDraft("");
     setError("");
+    setAway(false);
     onAsked([...asked, { question, answer: NEW_ANSWER }]);
     sourceChanged.current = false;
     let answer = NEW_ANSWER;
     try {
       const events = ask({
         question,
-        history: asked
-          .filter(({ answer }) => answer.state === "done") // a part of one explains nothing
-          .map(({ question, answer }) => ({ question, answer: textOf(answer) }))
-          .filter(({ answer }) => answer)
-          .slice(-HISTORY_TURNS),
+        history,
         documentIds: searched.map(({ id }) => id),
         signal,
       });
       for await (const event of events) {
-        if (signal.aborted) return; // by now the last answer may be another one
+        if (signal.aborted) return true; // by now the last answer may be another one
         const changed = applyEvent(answer, event);
         answer = changed;
         changeAnswer(() => changed);
       }
-      const first = answer.sentences.flatMap(({ parts }) => parts).find(isFound);
+      const first = firstFound(answer);
       if (first && answer.state === "done" && !answer.declined && !sourceChanged.current) {
         onAnswered(first);
       }
     } catch (error) {
-      if (signal.aborted) return;
+      if (signal.aborted) return true;
       onAsked(asked);
-      setDraft((draft) => draft || question);
       if (error instanceof ApiError && error.status === 404) {
         setError("A ticked document is no longer available. Ask again to search the others.");
         onGone();
       } else {
         setError(describe(error));
+        const { status } = error instanceof ApiError ? error : { status: 0 };
+        setAway(status === 0 || status === 429 || status >= 500);
       }
+      return false;
     }
+    return true;
   }
+
+  const reports = exampleReports(list);
+  const notLive = (sample: Sample) =>
+    streaming
+      ? "Wait until the current answer is finished."
+      : server === "away"
+        ? "Live questions aren't available right now."
+        : server !== "ready"
+          ? "You can ask it live as soon as the server has started."
+          : !list
+            ? "The example reports aren't loaded yet."
+            : canBeAsked(sample, reports)
+              ? ""
+              : "A report it needs isn't available right now.";
+
+  const others = SAMPLES.filter((sample) => !asked.some((turn) => turn.sample === sample));
+  // below the last answer once it is finished: above it, the list would move the text being read
+  const offer = others.length > 0 && !streaming && (
+    <SampleList
+      samples={others}
+      onPick={(sample) => {
+        setError("");
+        setAway(false);
+        onSample(sample);
+      }}
+    />
+  );
 
   function stop() {
     running.current?.abort();
     changeAnswer((answer) => ({ ...answer, state: "stopped" }));
   }
 
-  function onKeyDown(event: KeyboardEvent) {
-    if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
-    event.preventDefault();
-    submit();
-  }
-
   return (
     <>
-      <div className="min-h-0 grow overflow-y-auto px-4 wide:px-8">
+      <div
+        ref={scroller}
+        tabIndex={-1}
+        className="min-h-0 grow overflow-y-auto px-4 focus-visible:-outline-offset-2 wide:px-8.5"
+      >
         <div className="mx-auto h-full max-w-[42rem]">
           {asked.length === 0 && documents.length > 0 && (
-            <p className="max-w-[32rem] pt-6 text-lg text-pretty text-soft [overflow-wrap:anywhere] wide:pt-16">
+            <p className="max-w-[32rem] pt-6 text-lg text-pretty text-muted [overflow-wrap:anywhere] wide:pt-16">
               {reading ? (
                 reading.status === "queued" ? (
                   `${reading.filename} is waiting to be read.`
@@ -144,17 +205,57 @@ export function Chat(props: Props) {
               )}
             </p>
           )}
-          {asked.map(({ question, answer }, i) => (
+          {asked.map(({ question, answer, sample }, i) => (
             <article
               // biome-ignore lint/suspicious/noArrayIndexKey: turns are only added at the end
               key={i}
               ref={showFromTop}
-              className="border-rule pt-6 pb-10 not-first:border-t last:min-h-full wide:pt-8"
+              className="border-line pt-6 pb-10 not-first:border-t last:min-h-full wide:pt-8"
             >
-              <h2 className="mb-3 font-display text-2xl leading-tight font-medium text-pretty break-words">
+              <h2
+                // the button that opened a recorded answer is gone
+                ref={sample && takeFocus}
+                aria-describedby={sample && `recorded-${i}`}
+                tabIndex={sample && -1}
+                className={`mb-5 font-serif leading-[1.1] text-pretty break-words ${
+                  // a long one would push its answer out of sight
+                  question.length > 150 ? "text-2xl" : "text-[1.875rem] wide:text-[2.3125rem]"
+                }`}
+              >
                 {question}
               </h2>
-              <AnswerText question={question} answer={answer} {...citing} />
+              {sample && (
+                <p id={`recorded-${i}`} className="note mx-0 mb-4">
+                  Recorded answer
+                </p>
+              )}
+              <AnswerText question={question} answer={answer} sample={sample} {...citing} />
+              {sample && (
+                <div className="mt-5 flex items-center gap-3">
+                  <button
+                    type="button"
+                    className="button-quiet"
+                    aria-disabled={notLive(sample) !== ""}
+                    aria-describedby={`not-live-${i}`}
+                    // a double click on the sample may end here
+                    onClick={(event) =>
+                      event.detail < 2 && !notLive(sample) && send(question, [], reports)
+                    }
+                  >
+                    Ask it live
+                  </button>
+                  {/* beside it, so that nothing moves when it goes away */}
+                  <p id={`not-live-${i}`} className="text-sm text-muted">
+                    {notLive(sample) || "Searches the example reports."}
+                  </p>
+                </div>
+              )}
+              {offer && i === asked.length - 1 && (
+                <section className="mt-10">
+                  <h3 className="mb-3 font-medium">Sample questions with recorded answers</h3>
+                  {offer}
+                </section>
+              )}
             </article>
           ))}
         </div>
@@ -169,46 +270,46 @@ export function Chat(props: Props) {
           )}
       </div>
       <p id="answer-status" aria-live="polite" className="sr-only">
-        {!error && last && statusOf(last)}
+        {!error && last && (asked.at(-1)?.sample ? "Recorded answer." : statusOf(last))}
       </p>
-      <div className="border-t border-rule px-4 pt-4 pb-4 wide:px-8 wide:pb-6">
+      <div className="relative px-4 pt-3 pb-4 before:pointer-events-none before:absolute before:inset-x-4 before:bottom-full before:h-6 before:bg-linear-to-t before:from-paper wide:px-8.5 wide:pb-6">
         <div className="mx-auto max-w-[42rem]">
           {error && (
-            <p role="alert" className="mb-2 text-pencil">
+            <p role="alert" className="mb-2 text-problem">
               {error}
             </p>
           )}
-          <div className="question-box flex items-end gap-2 rounded-lg border border-line bg-white p-1.5">
-            <textarea
-              rows={1}
-              aria-label="Your question"
-              aria-describedby="searched"
-              placeholder="Ask a question"
-              maxLength={MAX_QUESTION}
-              className="field-sizing-content max-h-40 min-w-0 grow resize-none px-2.5 py-2 placeholder:text-soft focus:outline-none"
-              value={draft}
-              onChange={(event) => setDraft(event.target.value)}
-              onKeyDown={onKeyDown}
-            />
-            {/* one button, so that the focus stays when it changes */}
-            <button
-              type="button"
-              className="button"
-              aria-disabled={!streaming && (!draft.trim() || searched.length === 0)}
-              // the second click of a double click would stop the answer
-              onClick={(event) => (streaming ? event.detail < 2 && stop() : submit())}
-            >
-              {streaming ? "Stop" : "Ask"}
-            </button>
+          {away && offer && asked.length === 0 && (
+            <section className="mt-4 mb-4 max-h-[40dvh] overflow-y-auto pr-3">
+              <h3 className="mb-3 font-medium">Sample questions with recorded answers</h3>
+              {offer}
+            </section>
+          )}
+          <QuestionBox
+            label="Your question"
+            placeholder="Ask a question"
+            describedBy="searched"
+            draft={draft}
+            onDraft={onDraft}
+            ready={searched.length > 0}
+            onSubmit={submit}
+            streaming={streaming}
+            onStop={stop}
+          />
+          <div className="mt-2 text-sm text-muted">
+            <span id="searched">
+              {SERVER_NEWS[server] ||
+                (list ? whatIsSearched(list, searched.length) : "The documents aren't loaded yet.")}
+            </span>{" "}
+            {server === "away" && <TryAgain onClick={onTryAgain} />}
           </div>
-          <p id="searched" className="mt-2 text-sm text-soft">
-            {whatIsSearched(documents, searched.length)}
-          </p>
         </div>
       </div>
     </>
   );
 }
+
+const takeFocus = (heading: HTMLElement | null) => heading?.focus();
 
 /** The new question goes to the top and stays there, so that the text doesn't move while read. */
 const showFromTop = (article: HTMLElement | null) => article?.scrollIntoView();
@@ -238,15 +339,12 @@ function statusOf(answer: Answer): string {
 const endsUnchecked = ({ state, sentences }: Answer) =>
   state !== "streaming" && sentences.at(-1)?.closed === false;
 
-const isFound = (part: Part): part is Extract<Part, { type: "citation" }> =>
-  part.type === "citation" && part.found && part.document_id !== null;
-
-function AnswerText({ question, answer, ...citing }: Citing & Asked) {
+function AnswerText({ question, answer, sample, ...citing }: Citing & Asked) {
   const { sentences, trace, state, error, requestId, ms } = answer;
   return (
     <>
       {sentences.length > 0 && (
-        <p className="text-[1.0625rem] leading-[1.75] break-words whitespace-pre-wrap">
+        <p className="text-lg leading-[1.75] break-words whitespace-pre-wrap">
           {sentences.map((sentence, i) => (
             // biome-ignore lint/suspicious/noArrayIndexKey: sentences are only added at the end
             <SentenceText key={i} sentence={sentence} {...citing} />
@@ -255,22 +353,22 @@ function AnswerText({ question, answer, ...citing }: Citing & Asked) {
         </p>
       )}
       {state === "streaming" && sentences.length === 0 && (
-        <p className="text-soft motion-safe:animate-pulse">
+        <p className="text-muted motion-safe:animate-pulse">
           {trace ? "Reading the passages found" : "Searching the documents"}
         </p>
       )}
-      {state === "stopped" && <p className="mt-3 text-soft">Stopped.</p>}
+      {state === "stopped" && <p className="mt-3 text-muted">Stopped.</p>}
       {state === "error" && (
-        <p role="alert" className="mt-3 text-pencil">
+        <p role="alert" className="mt-3 text-problem">
           {requestId ? `${error} (Request ${requestId})` : error}
         </p>
       )}
       {sentences.length > 0 && (
-        <p className="mt-4 text-sm text-pretty text-soft">
+        <p className="mt-5 text-[0.90625rem] text-pretty text-muted">
           Quotes are checked word for word. Whether they support the claim is not.
         </p>
       )}
-      {trace && <Found question={question} trace={trace} ms={ms} />}
+      {trace && <Found question={question} trace={trace} ms={ms} sample={sample} />}
     </>
   );
 }
@@ -283,7 +381,7 @@ function SentenceText({ sentence, opened, onOpen }: Citing & { sentence: Sentenc
         if (part.type === "text") return <span key={i}>{part.text}</span>;
         if (part.type === "sum") {
           return (
-            <span key={i} className="note text-blotter">
+            <span key={i} className="note">
               {sumText(part.expression)}
             </span>
           );
@@ -345,7 +443,9 @@ const textOf = ({ sentences }: Answer) =>
 
 const UNRANKED = "not in top 30"; // each search returns that many
 
-function Found({ question, trace, ms }: { question: string; trace: Trace; ms: Answer["ms"] }) {
+type Finding = { question: string; trace: Trace; ms: Answer["ms"]; sample?: Sample };
+
+function Found({ question, trace, ms, sample }: Finding) {
   const rewritten = trace.question !== question;
   const times = [
     rewritten && ["Rewriting the question", trace.ms.rewrite],
@@ -356,18 +456,23 @@ function Found({ question, trace, ms }: { question: string; trace: Trace; ms: An
   ].filter((time) => !!time) as [string, number][];
   return (
     <details className="mt-3 text-sm">
-      <summary className="w-fit cursor-pointer py-1 text-blotter underline-offset-4 hover:underline">
+      <summary className="w-fit cursor-pointer py-1 text-[0.9375rem] font-medium underline-offset-4 hover:underline">
         How this was found{ms && ` (${duration(ms.total)})`}
       </summary>
       <div className="mt-2 flex flex-col gap-4">
+        {sample && (
+          <p>
+            Recorded on {day(sample.recorded_on)} with {sample.model.split("/").at(-1)}.
+          </p>
+        )}
         {rewritten && (
           <p>
-            <span className="text-soft">Searched for: </span>
+            <span className="text-muted">Searched for: </span>
             <span className="break-words">{trace.question}</span>
           </p>
         )}
         <table className="w-full border-collapse text-left [&_td]:py-1 [&_td]:pr-4">
-          <thead className="align-bottom text-soft">
+          <thead className="align-bottom text-muted">
             <tr>
               <th className="font-normal">Document</th>
               <th className="w-12 font-normal">Page</th>
@@ -392,7 +497,7 @@ function Found({ question, trace, ms }: { question: string; trace: Trace; ms: An
         <dl className="grid w-fit grid-cols-[auto_auto] gap-x-6 gap-y-1">
           {times.map(([step, time]) => (
             <div key={step} className="contents">
-              <dt className="text-soft">{step}</dt>
+              <dt className="text-muted">{step}</dt>
               <dd className="text-right">{duration(time)}</dd>
             </div>
           ))}
@@ -401,5 +506,13 @@ function Found({ question, trace, ms }: { question: string; trace: Trace; ms: An
     </details>
   );
 }
+
+const day = (date: string) =>
+  new Date(date).toLocaleDateString("en-GB", {
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+    timeZone: "UTC",
+  });
 
 const duration = (ms: number) => (ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`);

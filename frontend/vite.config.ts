@@ -3,7 +3,12 @@ import react from "@vitejs/plugin-react";
 import { loadEnv } from "vite";
 import { defineConfig } from "vitest/config";
 
-const DEFAULTS = { VITE_API_URL: "http://localhost:8000", VITE_MAX_UPLOAD_MB: "20" };
+const DEFAULTS = {
+  VITE_API_URL: "http://localhost:8000",
+  VITE_MAX_UPLOAD_MB: "20",
+  // without a slash at the end. Only for the link preview, whose image needs a full address
+  VITE_SITE_URL: "http://localhost:3000",
+};
 
 export default defineConfig(({ command, mode }) => {
   const env = { ...DEFAULTS, ...loadEnv(mode, ".", "VITE_") };
@@ -35,6 +40,7 @@ export default defineConfig(({ command, mode }) => {
     test: {
       environment: "jsdom",
       setupFiles: "./src/test-setup.ts",
+      css: true, // or contrast.test.ts reads an empty file
       globals: true,
       restoreMocks: true,
       unstubGlobals: true,

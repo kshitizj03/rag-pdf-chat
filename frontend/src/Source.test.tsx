@@ -7,6 +7,7 @@ import { screenSize } from "./test-setup";
 
 vi.mock("./api", async (original) => ({
   ...(await original<typeof api>()),
+  isAwake: async () => true,
   listDocuments: vi.fn(),
   uploadDocument: vi.fn(),
   deleteDocument: vi.fn(),
