@@ -46,6 +46,15 @@ services:
       db:
         condition: service_healthy
 
+  web:
+    build:
+      context: ./frontend
+      args:
+        VITE_API_URL: ${VITE_API_URL:-http://localhost:8000}
+        VITE_MAX_UPLOAD_MB: ${VITE_MAX_UPLOAD_MB:-20}
+    ports:
+      - "127.0.0.1:3000:8080"
+
   test:
     profiles: [test]
     build:
