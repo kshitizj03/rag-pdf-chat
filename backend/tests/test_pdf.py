@@ -6,7 +6,7 @@ import zlib
 
 import pymupdf
 import pytest
-from pdfs import make_pdf
+from pdfs import make_page, make_pdf
 
 
 @pytest.fixture
@@ -180,7 +180,7 @@ def test_stuck_child_ends_itself(reader, pdf_file, tmp_path):
     reader.page_count(pdf_file())
     fifo = tmp_path / "stuck"
     os.mkfifo(fifo)  # opening it blocks forever
-    reader._conn.send((str(fifo), None, None, 1))
+    reader._conn.send(("page_count", str(fifo), (), 1))
     reader._conn.close()  # the worker is gone, so nobody will kill the child
     reader._process.join(10)
     assert reader._process.exitcode == -signal.SIGALRM
@@ -211,3 +211,57 @@ def test_not_a_pdf(reader, pdf_file):
     with pytest.raises(BadPdf) as error:
         reader.page_count(pdf_file(png))
     assert error.value.reason == "This PDF could not be read."
+
+
+def png_size(data: bytes) -> tuple[int, int]:
+    assert data[:8] == b"\x89PNG\r\n\x1a\n"
+    return int.from_bytes(data[16:20]), int.from_bytes(data[20:24])
+
+
+def test_page_image_is_at_130_dpi(reader, pdf_file):
+    width, height = png_size(reader.page_png(pdf_file(), 1))
+    assert abs(width - 595 * 130 / 72) < 1
+    assert abs(height - 842 * 130 / 72) < 1
+
+
+@pytest.mark.parametrize("size", [(14_400, 14_400), (14_400, 100), (100, 14_400)])
+def test_large_page_image_has_no_side_over_1600(reader, pdf_file, size):
+    path = pdf_file(make_page([(50, 50, "x")], size=size))
+    assert max(png_size(reader.page_png(path, 1))) == 1600
+
+
+@pytest.mark.parametrize("page", [0, -1, 4, 9999])
+def test_no_such_page(reader, pdf_file, page):
+    path = pdf_file()
+    assert reader.page_png(path, page) is None
+    assert reader.page_words(path, page) is None
+
+
+@pytest.mark.parametrize("rotation", [0, 90, 180, 270])
+def test_words_are_where_they_are_shown(reader, pdf_file, rotation):
+    # written out of reading order, the last two in one line with slightly different heights
+    words = [(300, 400, "cherry"), (72, 101, "apple"), (200, 100, "banana")]
+    path = pdf_file(make_page(words, rotation))
+    found = reader.page_words(path, 1)
+    assert [word[4] for word in found] == ["apple", "banana", "cherry"]
+    as_read = sorted(words, key=lambda w: w[2])  # the texts happen to be in that order
+    for (x0, y0, x1, y1, text), (x, y, _) in zip(found, as_read, strict=True):
+        length = pymupdf.get_text_length(text)
+        assert x0 == pytest.approx(x / 595, abs=0.01)
+        assert x1 == pytest.approx((x + length) / 595, abs=0.01)
+        assert y0 == pytest.approx((y - 11) / 842, abs=0.01)
+        assert y1 == pytest.approx((y + 3) / 842, abs=0.01)
+
+
+def test_too_much_text_on_one_page_of_words(reader, pdf_file):
+    from app.pdf import BadPdf
+
+    with pymupdf.open() as doc:
+        page = doc.new_page()
+        text = "\n".join(["word " * 100] * 800)
+        page.insert_text((10, 10), text, fontsize=1, lineheight=1.0)
+        path = pdf_file(doc.tobytes(deflate=True))
+    reader.timeout_seconds = 60
+    with pytest.raises(BadPdf) as error:
+        reader.page_words(path, 1)
+    assert error.value.reason == "This PDF has too much text."

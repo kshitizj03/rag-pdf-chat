@@ -13,6 +13,8 @@ from starlette.exceptions import HTTPException
 from app.config import Settings, get_settings
 from app.db import migrate, open_pool
 from app.documents import router as documents_router
+from app.pages import Pages
+from app.pages import router as pages_router
 from app.visitors import router as visitors_router
 
 HEALTH_SECONDS = 4
@@ -42,13 +44,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def lifespan(app: FastAPI):
         async with pool:
             await migrate(pool)
-            yield
+            app.state.pages = Pages(settings.pdf_timeout_seconds)
+            try:
+                yield
+            finally:
+                app.state.pages.close()
 
     app = FastAPI(lifespan=lifespan)
     app.state.pool = pool
     app.state.settings = settings
     app.include_router(visitors_router)
     app.include_router(documents_router)
+    app.include_router(pages_router)
 
     @app.exception_handler(HTTPException)
     async def http_error(request: Request, exc: HTTPException):

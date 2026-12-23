@@ -10,6 +10,9 @@ STARTUP_SECONDS = 60
 # Address space limit for the child: a small file must not eat a 512 MB host. Real memory runs about
 # 40 MB below it, and the largest filing we use needs 110 MB.
 MEMORY_LIMIT_BYTES = 256 * 1024 * 1024
+# drawn pages: sharp enough to read, and no side so long that a huge page fills the memory
+DPI = 130
+MAX_SIDE = 1600
 # for one call: the worker holds and splits it all. The densest ten pages of our filings have 66,000
 MAX_CHARACTERS = 300_000
 UNREADABLE = "This PDF could not be read."
@@ -34,6 +37,64 @@ def _clean(text: str) -> str:
     return text.replace("\0", "").encode("utf-8", "ignore").decode()
 
 
+class _TooMuchText(Exception):
+    pass
+
+
+# the operations of the child. Each gets the open document; pages are counted from 0 by
+# _read_pages and from 1 by the two below it, which answer None for a page that isn't there
+
+
+def _page_count(doc) -> int:
+    return doc.page_count
+
+
+def _read_pages(doc, start: int, stop: int) -> list[str]:
+    texts, total = [], 0
+    for i in range(start, stop):
+        texts.append(_clean(doc[i].get_text("text", sort=True)))
+        total += len(texts[-1])
+        if total > MAX_CHARACTERS:
+            raise _TooMuchText
+    return texts
+
+
+def _page_png(doc, number: int) -> bytes | None:
+    import pymupdf
+
+    if not 1 <= number <= doc.page_count:
+        return None
+    page = doc[number - 1]
+    zoom = min(DPI / 72, MAX_SIDE / max(page.rect.width, page.rect.height))
+    return page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), alpha=False).tobytes("png")
+
+
+def _page_words(doc, number: int) -> list[tuple[float, float, float, float, str]] | None:
+    if not 1 <= number <= doc.page_count:
+        return None
+    page = doc[number - 1]
+    if page.rotation:
+        # positions and reading order are wanted as the page is shown; this is never saved
+        page.remove_rotation()
+    width, height = page.rect.width, page.rect.height
+    words, total = [], 0
+    for x0, y0, x1, y1, word, *_ in page.get_text("words", sort=True):
+        word = _clean(word)
+        total += len(word)
+        if total > MAX_CHARACTERS:
+            raise _TooMuchText
+        words.append((x0 / width, y0 / height, x1 / width, y1 / height, word))
+    return words
+
+
+_OPERATIONS = {
+    "page_count": _page_count,
+    "read_pages": _read_pages,
+    "page_png": _page_png,
+    "page_words": _page_words,
+}
+
+
 def _serve(conn) -> None:
     import resource  # not on Windows, and only the child needs it
 
@@ -46,7 +107,7 @@ def _serve(conn) -> None:
     try:
         conn.send("ready")
         while True:
-            path, start, stop, timeout = conn.recv()
+            operation, path, arguments, timeout = conn.recv()
             # if the parent dies it can't kill a child stuck in the parser; SIGALRM's default does
             signal.alarm(math.ceil(timeout) + 1)
             # missing file or no free descriptor: not the PDF's fault, so let it end the child
@@ -57,20 +118,16 @@ def _serve(conn) -> None:
                         reply = False, PASSWORD_PROTECTED
                     elif not doc.is_pdf:  # filetype is only a hint, images open too
                         reply = False, UNREADABLE
-                    elif start is None:
-                        reply = True, doc.page_count
                     else:
-                        texts, total = [], 0
-                        for i in range(start, stop):
-                            texts.append(_clean(doc[i].get_text("text", sort=True)))
-                            total += len(texts[-1])
-                            if total > MAX_CHARACTERS:
-                                break
-                        reply = (False, TOO_MUCH_TEXT) if total > MAX_CHARACTERS else (True, texts)
+                        reply = True, _OPERATIONS[operation](doc, *arguments)
+            except _TooMuchText:
+                reply = False, TOO_MUCH_TEXT
             except Exception:  # includes running into the memory limit
                 reply = False, UNREADABLE
             signal.alarm(0)
             pymupdf.TOOLS.reset_mupdf_warnings()  # kept even when not displayed
+            # decoded images and fonts would stay and count against the next file's memory
+            pymupdf.TOOLS.store_shrink(100)
             conn.send(reply)
     except (EOFError, OSError):  # the parent is gone, or the file could not be opened
         pass
@@ -85,10 +142,21 @@ class PdfReader:
         self._conn = None
 
     def page_count(self, path: Path) -> int:
-        return self._call(path, None, None)
+        return self._call("page_count", path)
 
     def read_pages(self, path: Path, start: int, stop: int) -> list[str]:
-        return self._call(path, start, stop)
+        return self._call("read_pages", path, start, stop)
+
+    def page_png(self, path: Path, page: int) -> bytes | None:
+        """`page` counts from 1. None if there is no such page."""
+        return self._call("page_png", path, page)
+
+    def page_words(self, path: Path, page: int) -> list[tuple] | None:
+        """Each word with its box, as fractions of the page as it is shown, in reading order.
+
+        `page` counts from 1. None if there is no such page.
+        """
+        return self._call("page_words", path, page)
 
     def kill(self) -> None:
         """End a call that another thread is waiting in. It raises PdfTimeout there."""
@@ -118,12 +186,12 @@ class PdfReader:
             raise TimeoutError
         return self._conn.recv()
 
-    def _call(self, path: Path, start: int | None, stop: int | None):
+    def _call(self, operation: str, path: Path, *arguments):
         try:
             if self._process is None or not self._process.is_alive():
                 self.close()
                 self._start()
-            self._conn.send((str(path), start, stop, self.timeout_seconds))
+            self._conn.send((operation, str(path), arguments, self.timeout_seconds))
             ok, value = self._receive(self.timeout_seconds)
         except (EOFError, OSError) as error:  # TimeoutError is an OSError
             self.close()
