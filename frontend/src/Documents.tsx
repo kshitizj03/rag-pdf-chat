@@ -1,13 +1,21 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  type Dispatch,
+  type SetStateAction,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { ApiError, type Document, deleteDocument, listDocuments, uploadDocument } from "./api";
 
 const POLL_MS = 2000;
 const MAX_MB = Number(import.meta.env.VITE_MAX_UPLOAD_MB);
+const WAIT = "Wait until the last upload or deletion is finished.";
 
 type Props = {
   /** null until the first answer */
   documents: Document[] | null;
-  onDocuments: (documents: Document[]) => void;
+  onDocuments: Dispatch<SetStateAction<Document[] | null>>;
   /** Not the ticked ones, so that a document that becomes ready is ticked without a click. */
   unticked: ReadonlySet<string>;
   onUnticked: (unticked: ReadonlySet<string>) => void;
@@ -17,6 +25,10 @@ export function Documents({ documents, onDocuments, unticked, onUnticked }: Prop
   const [listError, setListError] = useState("");
   const [error, setError] = useState("");
   const [pending, setPending] = useState("");
+  const [announcement, setAnnouncement] = useState("");
+  const heading = useRef<HTMLHeadingElement>(null);
+  const deleteButton = useRef<HTMLButtonElement>(null);
+  const statuses = useRef(new Map<string, Document["status"]>());
   const input = useRef<HTMLInputElement>(null);
   const latest = useRef(0);
 
@@ -52,20 +64,44 @@ export function Documents({ documents, onDocuments, unticked, onUnticked }: Prop
     };
   }, [busy, refresh]);
 
+  useEffect(() => {
+    const before = statuses.current;
+    statuses.current = new Map(documents?.map(({ id, status }) => [id, status]));
+    const news = documents
+      ?.filter(({ id, status }) => before.has(id) && before.get(id) !== status)
+      .filter(({ status }) => status === "ready" || status === "failed")
+      .map((item) =>
+        item.status === "ready"
+          ? `${item.filename} is ready.`
+          : `${item.filename} failed: ${progress(item)}`,
+      );
+    if (news?.length) setAnnouncement(news.join(" "));
+
+    if (deleteButton.current && !deleteButton.current.isConnected) {
+      deleteButton.current = null;
+      // the focus was on the button that is gone, unless the visitor has moved it
+      if (document.activeElement === document.body) heading.current?.focus();
+    }
+  }, [documents]);
+
   async function run(label: string, action: () => Promise<unknown>) {
     setPending(label);
+    setAnnouncement(label);
     setError("");
+    let problem = "";
     try {
       await action();
     } catch (error) {
-      setError(describe(error));
+      problem = describe(error);
     }
-    await refresh();
+    setError(problem);
     setPending("");
+    await refresh();
   }
 
   async function upload(files: File[]) {
-    if (pending || files.length === 0) return;
+    if (files.length === 0) return;
+    if (pending) return setError(WAIT);
     const [file] = files;
     if (files.length > 1) return setError("Drop one PDF at a time.");
     if (file.size > MAX_MB * 1024 * 1024) {
@@ -77,7 +113,11 @@ export function Documents({ documents, onDocuments, unticked, onUnticked }: Prop
       .text()
       .catch(() => "");
     if (start !== "%PDF") return setError("This file is not a PDF.");
-    await run(`Uploading ${file.name}`, () => uploadDocument(file));
+    await run(`Uploading ${file.name}`, async () => {
+      const added = await uploadDocument(file);
+      // shown without waiting for the next list, which may already hold it
+      onDocuments((list) => [added, ...(list ?? []).filter(({ id }) => id !== added.id)]);
+    });
   }
 
   // The whole page takes files: one dropped beside a smaller area would replace the page.
@@ -99,9 +139,15 @@ export function Documents({ documents, onDocuments, unticked, onUnticked }: Prop
     };
   });
 
-  function remove({ id, filename }: Document) {
+  function remove({ id, filename }: Document, button: HTMLButtonElement) {
+    if (pending) return setError(WAIT);
     if (window.confirm(`Delete ${filename}?`)) {
-      run(`Deleting ${filename}`, () => deleteDocument(id));
+      deleteButton.current = button;
+      run(`Deleting ${filename}`, async () => {
+        await deleteDocument(id);
+        onDocuments((list) => (list ?? []).filter((item) => item.id !== id));
+        setAnnouncement(`Deleted ${filename}`);
+      });
     }
   }
 
@@ -113,7 +159,7 @@ export function Documents({ documents, onDocuments, unticked, onUnticked }: Prop
 
   return (
     <section aria-labelledby="filings" className="flex flex-col gap-4">
-      <h2 id="filings" className="font-semibold">
+      <h2 id="filings" ref={heading} tabIndex={-1} className="font-semibold">
         Filings
       </h2>
 
@@ -125,12 +171,13 @@ export function Documents({ documents, onDocuments, unticked, onUnticked }: Prop
             <label className="flex min-w-0 grow items-start gap-2">
               <input
                 type="checkbox"
-                className="mt-1"
+                className="mt-1 aria-disabled:opacity-50"
                 aria-label={item.filename}
                 aria-describedby={`status-${item.id}`}
-                disabled={item.status !== "ready"}
+                // not disabled, which Tab would skip together with the progress
+                aria-disabled={item.status !== "ready"}
                 checked={item.status === "ready" && !unticked.has(item.id)}
-                onChange={() => toggle(item.id)}
+                onChange={() => item.status === "ready" && toggle(item.id)}
               />
               <span className="min-w-0">
                 <span className="block break-words">{item.filename}</span>
@@ -142,10 +189,10 @@ export function Documents({ documents, onDocuments, unticked, onUnticked }: Prop
             {!item.shared && (
               <button
                 type="button"
-                className="text-sm underline disabled:opacity-50"
+                className="text-sm underline aria-disabled:opacity-50"
                 aria-label={`Delete ${item.filename}`}
-                disabled={pending !== ""}
-                onClick={() => remove(item)}
+                aria-disabled={pending !== ""}
+                onClick={(event) => remove(item, event.currentTarget)}
               >
                 Delete
               </button>
@@ -175,15 +222,16 @@ export function Documents({ documents, onDocuments, unticked, onUnticked }: Prop
         />
         <button
           type="button"
-          className="rounded border border-slate-400 px-3 py-2 hover:bg-slate-100 disabled:opacity-50"
+          className="rounded border border-slate-400 px-3 py-2 hover:bg-slate-100 aria-disabled:opacity-50"
           aria-describedby="upload-notice"
-          disabled={pending !== ""}
-          onClick={() => input.current?.click()}
+          aria-disabled={pending !== ""}
+          onClick={() => (pending ? setError(WAIT) : input.current?.click())}
         >
           Upload a PDF
         </button>
-        <p role="status" className="text-sm break-words">
-          {pending}
+        <p className="text-sm break-words">{pending}</p>
+        <p role="status" className="sr-only">
+          {announcement}
         </p>
         {error && (
           <p role="alert" className="text-sm text-red-700">

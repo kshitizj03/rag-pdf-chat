@@ -60,7 +60,9 @@ async function open(...documents: api.Document[]) {
 }
 
 const tick = (name: string) => screen.getByRole<HTMLInputElement>("checkbox", { name });
-const button = (name: string) => screen.getByRole<HTMLButtonElement>("button", { name });
+const button = (name: string) => screen.getByRole("button", { name });
+const announced = () => screen.getByRole("status").textContent;
+const never = new Promise<never>(() => {});
 
 async function choose(file: File) {
   const input = document.querySelector("input[type=file]") as HTMLInputElement;
@@ -109,7 +111,9 @@ test("the notice belongs to the upload button", async () => {
 test("ready documents are ticked at first, others can't be", async () => {
   await open(READY, PROCESSING);
   expect(tick(READY.filename).checked).toBe(true);
-  expect(tick(PROCESSING.filename)).toMatchObject({ checked: false, disabled: true });
+  expect(tick(PROCESSING.filename).checked).toBe(false);
+  fireEvent.click(tick(PROCESSING.filename));
+  expect(tick(PROCESSING.filename).checked).toBe(false);
   fireEvent.click(tick(READY.filename));
   expect(tick(READY.filename).checked).toBe(false);
 });
@@ -117,6 +121,7 @@ test("ready documents are ticked at first, others can't be", async () => {
 test("a document that becomes ready is ticked, and an unticked one stays unticked", async () => {
   await open(READY, PROCESSING);
   fireEvent.click(tick(READY.filename));
+  fireEvent.click(tick(PROCESSING.filename)); // does nothing yet
   listDocuments.mockResolvedValue([READY, { ...PROCESSING, status: "ready" }]);
   await wait(2000);
   expect(tick(PROCESSING.filename).checked).toBe(true);
@@ -186,12 +191,80 @@ test("uploads a chosen file and shows it", async () => {
   const file = pdf();
   await choose(file);
   expect(uploadDocument).toHaveBeenCalledExactlyOnceWith(file);
-  expect(screen.getByRole("status").textContent).toBe("Uploading report.pdf");
-  expect(button("Upload a PDF").disabled).toBe(true);
+  expect(announced()).toBe("Uploading report.pdf");
+  expect(button("Upload a PDF").ariaDisabled).toBe("true");
   listDocuments.mockResolvedValue([PROCESSING]);
   await act(async () => finish(PROCESSING));
   screen.getByText("page 41 of 120");
-  expect(button("Upload a PDF").disabled).toBe(false);
+  expect(button("Upload a PDF").ariaDisabled).toBe("false");
+});
+
+test("the upload button keeps the focus during an upload, and then does nothing", async () => {
+  await open();
+  uploadDocument.mockReturnValue(never);
+  const picker = vi.spyOn(HTMLInputElement.prototype, "click").mockReturnValue();
+  button("Upload a PDF").focus();
+  await choose(pdf());
+  expect(document.activeElement).toBe(button("Upload a PDF"));
+  fireEvent.click(button("Upload a PDF"));
+  expect(picker).not.toHaveBeenCalled();
+});
+
+test("the progress can be reached with the keyboard", async () => {
+  await open(PROCESSING);
+  const box = screen.getByRole("checkbox", { description: "page 41 of 120" });
+  box.focus();
+  expect(document.activeElement).toBe(box);
+  expect(box.ariaDisabled).toBe("true");
+});
+
+test("announces a document that becomes ready or fails, but no pages", async () => {
+  const other = { ...PROCESSING, id: "other", filename: "other.pdf" };
+  await open(READY, PROCESSING, other);
+  expect(announced()).toBe("");
+  listDocuments.mockResolvedValue([READY, { ...PROCESSING, pages_done: 51 }, other]);
+  await wait(2000);
+  screen.getByText("page 51 of 120");
+  expect(announced()).toBe("");
+  listDocuments.mockResolvedValue([READY, { ...PROCESSING, status: "ready" }, other]);
+  await wait(2000);
+  expect(announced()).toBe("my-report.pdf is ready.");
+  listDocuments.mockResolvedValue([
+    READY,
+    { ...PROCESSING, status: "ready" },
+    { ...other, status: "failed", error: "This PDF has no text." },
+  ]);
+  await wait(2000);
+  expect(announced()).toBe("other.pdf failed: This PDF has no text.");
+});
+
+test("an uploaded document is shown at once, and only once", async () => {
+  await open(PROCESSING);
+  listDocuments.mockReturnValue(never);
+  uploadDocument.mockResolvedValue({ ...PROCESSING, id: "new", filename: "new.pdf" });
+  await choose(pdf());
+  tick("new.pdf");
+  uploadDocument.mockResolvedValue({ ...PROCESSING, id: "new", filename: "new.pdf" });
+  await choose(pdf());
+  expect(screen.getAllByRole("checkbox")).toHaveLength(2);
+});
+
+test("a file dropped during another upload is refused with a message", async () => {
+  await open();
+  let finish = (_: api.Document) => {};
+  uploadDocument.mockReturnValue(
+    new Promise((resolve) => {
+      finish = resolve;
+    }),
+  );
+  await choose(pdf());
+  await drop(pdf());
+  expect(uploadDocument).toHaveBeenCalledOnce();
+  expect(screen.getByRole("alert").textContent).toBe(
+    "Wait until the last upload or deletion is finished.",
+  );
+  await act(async () => finish(PROCESSING));
+  expect(screen.queryByRole("alert")).toBeNull();
 });
 
 test("a list asked for before an upload doesn't hide it", async () => {
@@ -242,7 +315,7 @@ test("shows why the server refused an upload", async () => {
   uploadDocument.mockRejectedValue(new api.ApiError(429, "You have reached your daily limit."));
   await choose(pdf());
   expect(screen.getByRole("alert").textContent).toBe("You have reached your daily limit.");
-  expect(button("Upload a PDF").disabled).toBe(false);
+  expect(button("Upload a PDF").ariaDisabled).toBe("false");
 });
 
 test("deletes after a confirmation", async () => {
@@ -257,6 +330,34 @@ test("deletes after a confirmation", async () => {
   await wait();
   expect(deleteDocument).toHaveBeenCalledExactlyOnceWith("ready");
   expect(screen.queryByText(READY.filename)).toBeNull();
+});
+
+test("a deleted document disappears at once, and the focus goes to the heading", async () => {
+  await open(READY, PROCESSING);
+  listDocuments.mockReturnValue(never);
+  button(`Delete ${READY.filename}`).focus();
+  fireEvent.click(button(`Delete ${READY.filename}`));
+  await wait();
+  expect(screen.queryByText(READY.filename)).toBeNull();
+  expect(announced()).toBe(`Deleted ${READY.filename}`);
+  expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Filings" }));
+});
+
+test("a deletion doesn't take the focus from somewhere else", async () => {
+  await open(READY);
+  let finish = () => {};
+  deleteDocument.mockReturnValue(
+    new Promise((resolve) => {
+      finish = resolve;
+    }),
+  );
+  button(`Delete ${READY.filename}`).focus();
+  fireEvent.click(button(`Delete ${READY.filename}`));
+  button("Upload a PDF").focus();
+  listDocuments.mockResolvedValue([]);
+  await act(async () => finish());
+  expect(screen.queryByText(READY.filename)).toBeNull();
+  expect(document.activeElement).toBe(button("Upload a PDF"));
 });
 
 test("shared documents can't be deleted", async () => {

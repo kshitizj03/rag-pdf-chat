@@ -68,6 +68,27 @@ test("a late 401 for the old token uses the new one that is already there", asyn
   expect(visitorsMade()).toBe(0);
 });
 
+test.each([
+  ["reading and writing", ["getItem", "setItem"]],
+  ["writing", ["setItem"]],
+] as const)(
+  "without %s of storage, one visitor lasts until the page is closed",
+  async (_, blocked) => {
+    localStorage.setItem("visitor-token", "old");
+    for (const method of blocked) {
+      vi.spyOn(Storage.prototype, method).mockImplementation(() => {
+        throw new DOMException("Blocked.", "SecurityError");
+      });
+    }
+    vi.resetModules(); // the token is kept in the module
+    const fresh = await import("./api");
+    serve((token) => (token === "Bearer t1" ? json([]) : unauthorized()));
+    await fresh.listDocuments();
+    await fresh.listDocuments();
+    expect(visitorsMade()).toBe(1);
+  },
+);
+
 test("a second 401 is an error, not a loop", async () => {
   localStorage.setItem("visitor-token", "old");
   serve(unauthorized);
