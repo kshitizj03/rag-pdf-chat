@@ -110,6 +110,9 @@ export function App() {
           place={place}
           questions={asked.length}
           gone={gone}
+          onDeleted={(id) =>
+            setOpened((opened) => (opened?.citation.document_id === id ? null : opened))
+          }
         />
         {!start && (
           <button

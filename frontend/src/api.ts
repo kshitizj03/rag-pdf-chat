@@ -31,6 +31,8 @@ export class ApiError extends Error {
 
 const API = import.meta.env.VITE_API_URL;
 const TOKEN = "visitor-token";
+/** How long a tab waits while another one creates the visitor. */
+const LOCK_WAIT_MS = 10_000;
 /** Only set if the token could not be stored. */
 let unstored: string | undefined;
 
@@ -96,12 +98,10 @@ function post(body: unknown): RequestInit {
 }
 
 async function request(path: string, init: RequestInit = {}): Promise<Response> {
-  let token = storedToken() ?? (await newToken());
+  let token = storedToken() ?? (await newToken(null));
   let response = await send(path, init, token);
   if (response.status === 401) {
-    const current = storedToken();
-    // another request may have replaced the token in the meantime
-    token = current && current !== token ? current : await newToken();
+    token = await newToken(token);
     response = await send(path, init, token);
   }
   return accepted(response);
@@ -127,19 +127,43 @@ function store(token: string) {
 
 let creating: Promise<string> | undefined;
 
-/** Requests at the same time share one, or an upload could belong to a token that is lost. */
-function newToken(): Promise<string> {
-  creating ??= send("/api/visitors", { method: "POST" })
-    .then(accepted)
-    .then((response) => response.json())
-    .then(({ token }: { token: string }) => {
-      store(token);
-      return token;
-    })
-    .finally(() => {
-      creating = undefined;
-    });
+/**
+ * A token in place of `unknown`. Requests at the same time, in this tab or another, share one, or an
+ * upload could belong to a token that is lost.
+ */
+function newToken(unknown: string | null): Promise<string> {
+  const create = async () => {
+    // another request or tab may have stored one in the meantime
+    const current = storedToken();
+    if (current && current !== unknown) return current;
+    const response = await accepted(await send("/api/visitors", { method: "POST" }));
+    const { token }: { token: string } = await response.json();
+    store(token);
+    return token;
+  };
+  creating ??= alone(create).finally(() => {
+    creating = undefined;
+  });
   return creating;
+}
+
+/** `create` while no other tab runs it, or all the same if the browser can't arrange that. */
+async function alone(create: () => Promise<string>): Promise<string> {
+  let held = false;
+  try {
+    // not in every browser, and not on a page served over plain http
+    if (!navigator.locks) return await create();
+    // the signal ends the waiting only: a lock that is held stays
+    const signal = AbortSignal.timeout(LOCK_WAIT_MS);
+    return await navigator.locks.request("visitor", { signal }, () => {
+      held = true;
+      return create();
+    });
+  } catch (error) {
+    // refused when site data is blocked, and aborted after the wait. An error of `create` stays
+    if (held || !navigator.locks) throw error;
+    return create();
+  }
 }
 
 async function send(path: string, init: RequestInit, token?: string): Promise<Response> {

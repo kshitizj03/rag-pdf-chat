@@ -15,12 +15,14 @@ from psycopg_pool import AsyncConnectionPool
 from pydantic import BaseModel, Field, field_validator
 
 from app.citations import MAX_PIECES, MAX_QUOTE, locate
+from app.limits import client_ip, record
 from app.pdf import BadPdf, PdfReader, PdfTimeout
 from app.visitors import current_visitor, visible_documents
 
-MAX_FILES = 5
-# a cached file is removed this long after it was fetched: the document may have expired
-FILE_SECONDS = 600
+MAX_FILES = 20
+# a cached file is removed this long after it was fetched, or when its document expires if that is
+# sooner. Long, so that it is rarely sent by the database again
+FILE_SECONDS = 6 * 3600
 # a document that hung or broke the reader is left alone this long, twice as long after each
 # further failure. Short at first, because the file may not have been the cause
 FAILED_SECONDS = 30
@@ -114,17 +116,23 @@ class Pages:
             if not path.exists():
                 async with pool.connection() as conn:
                     cursor = await conn.execute(
-                        "SELECT content FROM document_files WHERE document_id = %s",
+                        "SELECT content, extract(epoch FROM delete_after - now())::float"
+                        " FROM document_files JOIN documents ON id = document_id"
+                        " WHERE document_id = %s",
                         [document_id],
                         binary=True,  # as text, the file would arrive at twice its size
                     )
                     row = await cursor.fetchone()
                 if row is None:
                     return None
-                content = row[0]
+                content, left = row  # seconds until the document expires, None if it never does
                 self._remove(path)
                 loop = asyncio.get_running_loop()
-                self._files[path] = loop.call_later(FILE_SECONDS, self.forget, document_id)
+                self._files[path] = loop.call_later(
+                    FILE_SECONDS if left is None else min(left, FILE_SECONDS),
+                    self.forget,
+                    document_id,
+                )
             else:
                 self._files[path] = self._files.pop(path)
             for old in list(self._files)[:-MAX_FILES]:
@@ -199,6 +207,21 @@ async def _read(
     pool = request.app.state.pool
     async with pool.connection() as conn:
         visible = await visible_documents(conn, visitor_id, only=[document_id])
+        # counted before the page is drawn: a refused request must not cost the work. A document
+        # that is left alone after a failure isn't drawn, so it isn't counted
+        pages = request.app.state.pages
+        if visible and operation == "page_png" and not pages._has_failed(document_id):
+            settings = request.app.state.settings
+            await record(
+                conn,
+                "page",
+                visitor_id,
+                client_ip(request, settings),
+                settings.pages_per_visitor,
+                settings.pages_per_ip,
+                settings.pages_per_day,
+                salt=settings.ip_salt,
+            )
     if not visible:  # also when the file is still cached
         raise HTTPException(404, "No such page.")
 
@@ -208,7 +231,6 @@ async def _read(
             pass
 
     watcher = asyncio.create_task(hang_up())
-    pages = request.app.state.pages
     try:
         result = await pages.read(
             pool, visitor_id, document_id, operation, page, watcher.done, then

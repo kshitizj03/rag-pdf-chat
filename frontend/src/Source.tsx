@@ -61,7 +61,11 @@ export function Source({ opened, wide, onOpen, onClose, onPlace }: Props) {
         url = image;
         change({ image });
       },
-      (error) => fail(error, { error: { final: false, text: describe(error) } }),
+      (error) => {
+        // a daily limit: trying again today can't work
+        const final = error instanceof ApiError && error.status === 429;
+        fail(error, { error: { final, text: describe(error) } });
+      },
     );
     if (found && passage != null) {
       boxes(document_id, page, passage, pieces, signal).then(

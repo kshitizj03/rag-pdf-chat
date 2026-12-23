@@ -26,6 +26,9 @@ services:
       QUESTIONS_PER_VISITOR: 0
       QUESTIONS_PER_IP: 0
       MODEL_CALLS_PER_DAY: 0
+      PAGES_PER_VISITOR: 0
+      PAGES_PER_IP: 0
+      PAGES_PER_DAY: 0
       FASTEMBED_CACHE_PATH: /models
       # not DATABASE_URL: the one in a developer's .env may be the live database
       EMBED_BACKEND: ${EMBED_BACKEND:-local}
