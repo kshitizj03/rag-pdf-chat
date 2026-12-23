@@ -1,4 +1,4 @@
-"""Pages of a document as pictures."""
+"""Pages of a document as pictures, and where a quote stands on them."""
 
 import asyncio
 import shutil
@@ -7,11 +7,14 @@ import time
 from collections.abc import Callable
 from functools import partial
 from pathlib import Path
+from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from psycopg_pool import AsyncConnectionPool
+from pydantic import BaseModel, Field, field_validator
 
+from app.citations import MAX_PIECES, MAX_QUOTE, locate
 from app.pdf import BadPdf, PdfReader, PdfTimeout
 from app.visitors import current_visitor, visible_documents
 
@@ -23,6 +26,8 @@ FAILED_SECONDS = 300
 MAX_FAILED = 100
 # requests of one visitor in the queue. The server takes 50 connections in all
 MAX_WAITING = 20
+# more than a printed page holds. locate keeps what it was given, at 10 MB for 300,000 characters
+MAX_PAGE_TEXT = 50_000
 NOT_SHOWN = "This page can't be shown right now."
 
 router = APIRouter()
@@ -196,3 +201,57 @@ async def page_image(
     png = await _read(request, visitor_id, document_id, "page_png", page)
     headers = {"Cache-Control": "private, max-age=86400", "Vary": "Authorization"}
     return Response(png, media_type="image/png", headers=headers)
+
+
+def _boxes(words: list[tuple], pieces: list[str]) -> list[list[float]]:
+    """One box for each piece and line of the page, or none if the pieces aren't all there."""
+    text, placed, line, above = "", [], 0, None
+    for x0, y0, x1, y1, word in words:
+        if above:
+            # the line changes where a word's middle leaves the height of the word before it
+            if above[0] <= (y0 + y1) / 2 <= above[1]:
+                text += " "
+            else:
+                text += "\n"
+                line += 1
+        above = y0, y1
+        placed.append((len(text), len(text) + len(word), line, (x0, y0, x1, y1)))
+        text += word
+    if len(text) > MAX_PAGE_TEXT:
+        return []
+    # first as lines that follow each other, then wherever on the page the pieces are
+    spans = locate(pieces, text) or locate(pieces, text, max_skipped_lines=None) or []
+
+    boxes = []
+    for first, last in spans:
+        lines = {}
+        for start, end, line, (x0, y0, x1, y1) in placed:
+            if start < last and end > first:
+                box = lines.get(line, (x0, y0, x1, y1))
+                lines[line] = [min(box[0], x0), min(box[1], y0), max(box[2], x1), max(box[3], y1)]
+        boxes += lines.values()
+    return boxes
+
+
+class Quote(BaseModel):
+    pieces: Annotated[list[str], Field(min_length=1, max_length=MAX_PIECES)]
+
+    @field_validator("pieces")
+    @classmethod
+    def short_enough(cls, pieces: list[str]) -> list[str]:
+        if sum(map(len, pieces)) > MAX_QUOTE:
+            raise ValueError("too long")
+        return pieces
+
+
+@router.post("/api/documents/{document_id}/pages/{page}/boxes")
+async def page_boxes(
+    document_id: UUID,
+    page: int,
+    quote: Quote,
+    request: Request,
+    visitor_id: int = Depends(current_visitor),
+):
+    words = await _read(request, visitor_id, document_id, "page_words", page)
+    # in a thread: on the live host a full page takes long enough to hold up other requests
+    return {"boxes": await asyncio.to_thread(_boxes, words, quote.pieces)}

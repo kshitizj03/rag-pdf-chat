@@ -7,10 +7,11 @@ from contextlib import asynccontextmanager
 from uuid import uuid4
 
 import psycopg
+import pymupdf
 import pytest
 import uvicorn
 
-from tests.pdfs import make_hanging_pdf, make_pdf
+from tests.pdfs import make_hanging_pdf, make_page, make_pdf
 
 PDF = make_pdf(["one", "two", "three"])
 
@@ -234,11 +235,14 @@ async def real_server(settings):
         await serving
 
 
-async def send(port, headers, path):
+async def send(port, headers, path, body=""):
+    """A GET, or a POST of `body`."""
     reader, writer = await asyncio.open_connection("127.0.0.1", port)
-    lines = [f"GET {path} HTTP/1.1", "Host: test", "Connection: close"]
+    lines = [f"{'POST' if body else 'GET'} {path} HTTP/1.1", "Host: test", "Connection: close"]
     lines += [f"{name}: {value}" for name, value in headers.items()]
-    writer.write(("\r\n".join(lines) + "\r\n\r\n").encode())
+    if body:
+        lines += ["Content-Type: application/json", f"Content-Length: {len(body)}"]
+    writer.write(("\r\n".join(lines) + "\r\n\r\n" + body).encode())
     await writer.drain()
     return reader, writer
 
@@ -250,12 +254,16 @@ async def status(port, headers, path) -> int:
     return int(answer.split()[1])
 
 
-async def test_client_that_left_is_not_served(settings, visitor, store, file_reads):
+@pytest.mark.parametrize(
+    "path,body", [("1.png", ""), ("1/boxes", '{"pieces": ["one"]}')], ids=["image", "boxes"]
+)
+async def test_client_that_left_is_not_served(settings, visitor, store, file_reads, path, body):
     headers, me = await visitor()
     document_id = await store(me)
     async with real_server(settings) as (app, port):
         async with app.state.pages._turn:  # the reader is busy
-            sent = [await send(port, headers, url(document_id)) for _ in range(3)]
+            path = f"/api/documents/{document_id}/pages/{path}"
+            sent = [await send(port, headers, path, body) for _ in range(3)]
             await asyncio.sleep(0.5)
             for _, writer in sent:
                 writer.close()
@@ -434,3 +442,176 @@ async def test_close_repeats_the_kill_without_blocking(client, visitor, store, p
     assert len(kills) == 3
     assert not pages._folder.exists()
     await request
+
+
+async def boxes(client, headers, document_id, *pieces, page=1):
+    response = await client.post(
+        f"/api/documents/{document_id}/pages/{page}/boxes",
+        headers=headers,
+        json={"pieces": list(pieces)},
+    )
+    assert response.status_code == 200, response.text
+    return response.json()["boxes"]
+
+
+def around(text, x, y):
+    """The box of a text written at (x, y) on a 595 by 842 page, to within 1% of the page."""
+    right = x + pymupdf.get_text_length(text)
+    expected = [x / 595, (y - 11) / 842, right / 595, (y + 3) / 842]
+    return pytest.approx(expected, abs=0.01)
+
+
+# two tables with a "Total Company" row each
+TABLES = [
+    (x, y, cell)
+    for y, row in [
+        (100, ("Segment", "2021", "2020")),
+        (120, ("Total Company", "1,577", "1,420")),
+        (140, ("Health Care", "88", "77")),
+        (300, ("Region", "2021", "2020")),
+        (320, ("Total Company", "310", "295")),
+    ]
+    for x, cell in zip((72, 250, 350), row, strict=True)
+]
+
+
+def row_box(y):
+    right = 350 + pymupdf.get_text_length("295")
+    return pytest.approx([72 / 595, (y - 11) / 842, right / 595, (y + 3) / 842], abs=0.01)
+
+
+@pytest.mark.parametrize("rotation", [0, 90, 180, 270])
+async def test_boxes_are_where_the_words_are(client, visitor, store, rotation):
+    headers, me = await visitor()
+    data = make_page([(72, 100, "Capital expenditure"), (300, 500, "was 1,577.")], rotation)
+    document_id = await store(me, data=data)
+
+    [box] = await boxes(client, headers, document_id, "Capital expenditure")
+    assert box == around("Capital expenditure", 72, 100)
+    first, second = await boxes(client, headers, document_id, "Capital", "1,577")
+    assert first == around("Capital", 72, 100)
+    before = 300 + pymupdf.get_text_length("was ")
+    assert second == around("1,577.", before, 500)
+
+
+@pytest.mark.parametrize("rotation", [0, 90, 180, 270])
+async def test_boxes_on_a_cropped_page_cover_the_ink(client, visitor, store, rotation):
+    headers, me = await visitor()
+    with pymupdf.open(stream=make_page([(200, 300, "Revenue")], rotation)) as doc:
+        doc[0].set_cropbox(doc[0].mediabox + (40, 60, -90, -30))
+        document_id = await store(me, data=doc.tobytes())
+
+    [[x0, y0, x1, y1]] = await boxes(client, headers, document_id, "Revenue")
+    image = pymupdf.Pixmap((await client.get(url(document_id), headers=headers)).content)
+    ink = [
+        (x / image.width, y / image.height)
+        for y in range(image.height)
+        for x in range(image.width)
+        if image.pixel(x, y)[0] < 128
+    ]
+    xs, ys = zip(*ink, strict=True)
+    assert [x0, x1] == pytest.approx([min(xs), max(xs)], abs=0.01)
+    assert y0 - 0.005 <= min(ys) and max(ys) <= y1 + 0.005
+
+
+async def test_pieces_that_stand_together_win(client, visitor, store):
+    headers, me = await visitor()
+    document_id = await store(me, data=make_page(TABLES))
+
+    # the first "Total Company" is several lines from "310"
+    label, figure = await boxes(client, headers, document_id, "Total Company", "310")
+    assert label == around("Total Company", 72, 320)
+    assert figure == around("310", 250, 320)
+    [row] = await boxes(client, headers, document_id, "Total Company 310 295")
+    assert row == row_box(320)
+
+
+async def test_pieces_far_apart_are_still_found(client, visitor, store):
+    headers, me = await visitor()
+    document_id = await store(me, data=make_page(TABLES))
+
+    first, second = await boxes(client, headers, document_id, "Segment", "310")
+
+    assert first == around("Segment", 72, 100)
+    assert second == around("310", 250, 320)
+
+
+async def test_quote_over_two_lines(client, visitor, store):
+    headers, me = await visitor()
+    lines = [(72, 100, "Net sales rose because"), (72, 116, "of higher prices.")]
+    document_id = await store(me, data=make_page(lines))
+
+    first, second = await boxes(client, headers, document_id, "rose because of higher")
+
+    assert first == around("rose because", 72 + pymupdf.get_text_length("Net sales "), 100)
+    assert second == around("of higher", 72, 116)
+
+
+async def test_words_cut_by_the_edge_of_the_page(client, visitor, store):
+    headers, me = await visitor()
+    document_id = await store(me, data=make_page([(-3, 6, "Revenue"), (570, 845, "Total")]))
+
+    found = await boxes(client, headers, document_id, "Revenue", "Total")
+
+    assert len(found) == 2
+    assert all(0 <= value <= 1 for box in found for value in box)
+
+
+@pytest.mark.parametrize("piece", ["Operating income", "Total Company 999", "1,5771,420", "..."])
+async def test_words_that_are_not_there(client, visitor, store, piece):
+    headers, me = await visitor()
+    document_id = await store(me, data=make_page(TABLES))
+
+    assert await boxes(client, headers, document_id, piece) == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {},
+        {"pieces": []},
+        {"pieces": "secret words"},
+        {"pieces": [7]},
+        {"pieces": ["secret words"] * 11},
+        {"pieces": ["secret words", "x" * 589]},
+    ],
+    ids=["nothing", "none", "text", "number", "too many", "too long"],
+)
+async def test_bad_quotes_are_refused_and_not_repeated(client, visitor, store, caplog, body):
+    headers, me = await visitor()
+    path = f"/api/documents/{await store(me)}/pages/1/boxes"
+
+    response = await client.post(path, headers=headers, json=body)
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == "The request is not valid."
+    assert "secret" not in response.text + caplog.text
+
+
+async def test_longest_quote_is_taken(client, visitor, store):
+    headers, me = await visitor()
+
+    assert await boxes(client, headers, await store(me), *["x" * 60] * 10) == []
+
+
+async def test_boxes_only_for_what_the_visitor_can_see(client, visitor, store):
+    headers, me = await visitor()
+    theirs, _ = await visitor()
+    document_id = await store(me)
+    path = f"/api/documents/{document_id}/pages/1/boxes"
+    body = {"pieces": ["one"]}
+
+    assert (await client.post(path, json=body)).status_code == 401
+    assert (await client.post(path, headers=theirs, json=body)).status_code == 404
+    beyond = f"/api/documents/{document_id}/pages/4/boxes"
+    assert (await client.post(beyond, headers=headers, json=body)).status_code == 404
+    assert len(await boxes(client, headers, document_id, "two", page=2)) == 1
+
+
+async def test_page_with_absurdly_much_text_is_not_searched(client, visitor, store, monkeypatch):
+    from app import pages
+
+    monkeypatch.setattr(pages, "MAX_PAGE_TEXT", 10)
+    headers, me = await visitor()
+
+    assert await boxes(client, headers, await store(me, data=make_page(TABLES)), "Segment") == []
