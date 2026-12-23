@@ -1,0 +1,405 @@
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { beforeEach, expect, test, vi } from "vitest";
+import { App } from "./App";
+import type { AnswerEvent, Citation } from "./answer";
+import * as api from "./api";
+
+vi.mock("./api", async (original) => ({
+  ...(await original<typeof api>()),
+  listDocuments: vi.fn(),
+  ask: vi.fn(),
+  pageImage: vi.fn(),
+  boxes: vi.fn(),
+}));
+const listDocuments = vi.mocked(api.listDocuments);
+const ask = vi.mocked(api.ask);
+const pageImage = vi.mocked(api.pageImage);
+const boxes = vi.mocked(api.boxes);
+
+const FILING: api.Document = {
+  id: "d1",
+  filename: "3M_2018_10K.pdf",
+  size_bytes: 1000,
+  page_count: 160,
+  pages_done: 160,
+  status: "ready",
+  error: null,
+  shared: false,
+  delete_after: null,
+};
+const CITATION: Citation = {
+  number: 1,
+  document_id: "d1",
+  filename: "3M_2018_10K.pdf",
+  page: 39,
+  pieces: ["Purchases of property", "(1,577)"],
+  found: true,
+};
+const TRACE: AnswerEvent = {
+  type: "trace",
+  question: "What was 3M's capex in 2018?",
+  hits: [
+    { document_id: "d1", filename: "3M_2018_10K.pdf", page: 39, vector_rank: 3, keyword_rank: 1 },
+    {
+      document_id: "d1",
+      filename: "3M_2018_10K.pdf",
+      page: 60,
+      vector_rank: 7,
+      keyword_rank: null,
+    },
+  ],
+  ms: { rewrite: 420, embed: 31, search: 12 },
+};
+const token = (text: string): AnswerEvent => ({ type: "token", text });
+const cite = (change: Partial<Citation> = {}): AnswerEvent => ({
+  type: "citation",
+  ...CITATION,
+  ...change,
+});
+const end = (problems: { no_source?: boolean; numbers?: string[] } = {}): AnswerEvent => ({
+  type: "sentence",
+  no_source: false,
+  numbers: [],
+  ...problems,
+});
+const DONE: AnswerEvent = { type: "done", declined: false, ms: { first_token: 640, total: 1900 } };
+
+/** The next answer, whose events the test sends one after the other. */
+function script() {
+  let wake = () => {};
+  const queue: AnswerEvent[] = [];
+  let ended = false;
+  ask.mockImplementationOnce(async function* ({ signal }) {
+    signal.addEventListener("abort", () => wake());
+    while (true) {
+      while (queue.length) yield queue.shift() as AnswerEvent;
+      if (signal.aborted) throw signal.reason;
+      if (ended) return;
+      await new Promise<void>((resolve) => {
+        wake = resolve;
+      });
+    }
+  });
+  return async (...events: AnswerEvent[]) => {
+    queue.push(...events);
+    ended = events.some(({ type }) => type === "done" || type === "error");
+    await act(async () => wake());
+  };
+}
+
+function refuse(error: api.ApiError) {
+  // biome-ignore lint/correctness/useYield: it is refused before the first event
+  ask.mockImplementationOnce(async function* () {
+    throw error;
+  });
+}
+
+const box = () => screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Your question" });
+const button = (name: string | RegExp) => screen.getByRole<HTMLButtonElement>("button", { name });
+const answer = () => within(screen.getAllByRole("article").at(-1) as HTMLElement);
+const spoken = () => document.getElementById("spoken")?.textContent;
+
+async function open(...documents: api.Document[]) {
+  listDocuments.mockResolvedValue(documents);
+  render(<App />);
+  await act(async () => {});
+}
+
+async function put(question: string) {
+  fireEvent.change(box(), { target: { value: question } });
+  fireEvent.click(button("Ask"));
+  await act(async () => {});
+}
+
+beforeEach(() => {
+  listDocuments.mockReset();
+  ask.mockReset();
+  pageImage.mockReset().mockResolvedValue("blob:page");
+  boxes.mockReset().mockResolvedValue([[0.1, 0.2, 0.5, 0.22]]);
+  vi.spyOn(URL, "revokeObjectURL").mockReturnValue();
+});
+
+test("the text appears while it streams, and is announced once per sentence", async () => {
+  await open(FILING);
+  const send = script();
+  await put("What was the capex?");
+  answer().getByRole("heading", { name: "What was the capex?" });
+  await send(TRACE, token("It was $1,577"));
+  answer().getByText("It was $1,577");
+  expect(answer().queryByText("not checked")).toBeNull();
+  expect(spoken()).toBe("");
+  await send(token(" million"), cite(), token("."), end());
+  expect(spoken()).toContain("It was $1,577 million (source 1).");
+  await send(token(" Then"));
+  expect(spoken()).not.toContain("Then");
+});
+
+test("a citation has a name, and opens its page with the words highlighted", async () => {
+  await open(FILING);
+  const send = script();
+  await put("Capex?");
+  await send(TRACE, token("It was $1,577 million"), cite());
+  fireEvent.click(button("Source 1, 3M_2018_10K.pdf, page 39"));
+  await act(async () => {});
+  expect(pageImage).toHaveBeenCalledExactlyOnceWith("d1", 39);
+  expect(boxes).toHaveBeenCalledExactlyOnceWith("d1", 39, ["Purchases of property", "(1,577)"]);
+  fireEvent.load(screen.getByRole("img", { name: "Page 39 of 3M_2018_10K.pdf" }));
+  expect(document.querySelectorAll("mark")).toHaveLength(1);
+  await send(token(" in 2018."), end(), DONE);
+  answer().getByText(/in 2018\./);
+});
+
+test("every problem has words", async () => {
+  await open(FILING);
+  const send = script();
+  await put("Capex?");
+  await send(
+    token("One"),
+    cite({ found: false }),
+    token("."),
+    end(),
+    token(" It was 10,858 and 7."),
+    end({ numbers: ["10,858", "7"] }),
+    token(" It grew."),
+    end({ no_source: true }),
+    token(" That is 4.8%"),
+    { type: "sum", expression: "1,577 / 32,765" },
+    token("."),
+    end(),
+    DONE,
+  );
+  answer().getByText("quote not found");
+  answer().getByText("number not in the source: 10,858");
+  answer().getByText("number not in the source: 7");
+  answer().getByText("no source");
+  answer().getByText("calculated: 1,577 / 32,765");
+  expect(spoken()).toContain("quote not found");
+  expect(spoken()).toContain("number not in the source: 10,858");
+  expect(spoken()).toContain("no source");
+  expect(spoken()).toContain("calculated: 1,577 / 32,765");
+});
+
+test("a citation of a passage that doesn't exist can't be opened", async () => {
+  await open(FILING);
+  const send = script();
+  await put("Capex?");
+  await send(
+    token("One"),
+    cite({ document_id: null, filename: null, page: null, found: false }),
+    end(),
+    DONE,
+  );
+  answer().getByText("quote not found");
+  expect(answer().queryByRole("button", { name: /Source/ })).toBeNull();
+});
+
+test("an answer, a quote and a file name are shown as text", async () => {
+  const html = "<img src=x onerror=alert(1)>";
+  const link = "[click](http://example.com)";
+  await open({ ...FILING, filename: html });
+  const send = script();
+  await put(html);
+  await send(TRACE, token(`${html} ${link}`), cite({ filename: html, pieces: [html, link] }));
+  answer().getByText(`${html} ${link}`);
+  fireEvent.click(button(`Source 1, ${html}, page 39`));
+  await act(async () => {});
+  screen.getByText(`${html} ... ${link}`);
+  expect(document.querySelector("img[src=x]")).toBeNull();
+  expect(document.querySelector("a")).toBeNull();
+});
+
+test("Stop ends the stream, keeps the text, and another question can be asked", async () => {
+  await open(FILING);
+  const send = script();
+  await put("Capex?");
+  await send(TRACE, token("It was"));
+  const { signal } = ask.mock.calls[0][0];
+  fireEvent.click(button("Stop"));
+  await act(async () => {});
+  expect(signal.aborted).toBe(true);
+  expect(signal.reason.name).toBe("AbortError");
+  answer().getByText("It was");
+  answer().getByText("Stopped.");
+  answer().getByText("not checked"); // the server looks at a sentence when it is complete
+  await send(token(" late"));
+  expect(answer().queryByText(/late/)).toBeNull();
+  script();
+  await put("And in 2017?");
+  expect(ask).toHaveBeenCalledTimes(2);
+});
+
+test("Stop works on a question that never gets an answer, and what comes late is dropped", async () => {
+  await open(FILING);
+  let late = () => {};
+  ask.mockImplementationOnce(async function* () {
+    await new Promise<void>((resolve) => {
+      late = resolve;
+    });
+    yield token("too late");
+  });
+  await put("One?");
+  fireEvent.click(button("Stop"));
+  const send = script();
+  await put("Two?");
+  await act(async () => late());
+  await send(token("on time"), end(), DONE);
+  answer().getByText("on time");
+  expect(screen.queryByText(/too late/)).toBeNull();
+});
+
+test("a follow-up sends the last 3 turns", async () => {
+  await open(FILING);
+  for (const n of [1, 2, 3, 4]) {
+    const send = script();
+    await put(`Question ${n}`);
+    await send(token(`Answer ${n}`), cite(), token("."), end(), DONE);
+  }
+  script();
+  await put("Question 5");
+  expect(ask.mock.calls[0][0].history).toEqual([]);
+  expect(ask.mock.calls[4][0].history).toEqual(
+    [2, 3, 4].map((n) => ({ question: `Question ${n}`, answer: `Answer ${n}.` })),
+  );
+});
+
+test("a refused question stays in the box, with the server's message", async () => {
+  await open(FILING);
+  refuse(new api.ApiError(429, "You have asked 20 questions today. Come back tomorrow."));
+  await put("Capex?");
+  expect(screen.getByRole("alert").textContent).toBe(
+    "You have asked 20 questions today. Come back tomorrow.",
+  );
+  expect(box().value).toBe("Capex?");
+  expect(screen.queryByRole("article")).toBeNull();
+  script();
+  fireEvent.click(button("Ask"));
+  await act(async () => {});
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(box().value).toBe("");
+});
+
+test("a filing that is gone leaves the list", async () => {
+  await open(FILING, { ...FILING, id: "d2", filename: "gone.pdf" });
+  listDocuments.mockResolvedValue([FILING]);
+  refuse(new api.ApiError(404, "No such document."));
+  await put("Capex?");
+  expect(screen.getByRole("alert").textContent).toMatch(/no longer available/);
+  expect(screen.queryByText("gone.pdf")).toBeNull();
+  expect(box().value).toBe("Capex?");
+  script();
+  fireEvent.click(button("Ask"));
+  await act(async () => {});
+  expect(ask.mock.calls[1][0].documentIds).toEqual(["d1"]);
+});
+
+test("the only filing being gone doesn't lose the question", async () => {
+  await open(FILING);
+  listDocuments.mockResolvedValue([]);
+  refuse(new api.ApiError(404, "No such document."));
+  await put("Capex?");
+  screen.getByRole("alert");
+  screen.getByText("There is no filing to search. Upload a PDF first.");
+  expect(box().value).toBe("Capex?");
+});
+
+test("an answer that breaks off keeps its text and says why", async () => {
+  await open(FILING);
+  const send = script();
+  await put("Capex?");
+  await send(TRACE, token("It was"), {
+    type: "error",
+    detail: "The answer model isn't available right now.",
+    request_id: "r1",
+  });
+  answer().getByText("It was");
+  expect(answer().getByRole("alert").textContent).toBe(
+    "The answer model isn't available right now. (Request r1)",
+  );
+  button("Ask");
+});
+
+test("only ticked filings that are ready are searched, and there has to be one", async () => {
+  await open(
+    FILING,
+    { ...FILING, id: "d2", filename: "two.pdf" },
+    {
+      ...FILING,
+      id: "d3",
+      filename: "three.pdf",
+      status: "processing",
+    },
+  );
+  fireEvent.click(screen.getByRole("checkbox", { name: "two.pdf" }));
+  script();
+  await put("Capex?");
+  expect(ask.mock.calls[0][0].documentIds).toEqual(["d1"]);
+  fireEvent.click(button("Stop"));
+  fireEvent.click(screen.getByRole("checkbox", { name: FILING.filename }));
+  screen.getByText("Tick a filing to search it.");
+  await put("Again?");
+  expect(ask).toHaveBeenCalledOnce();
+  expect(box().value).toBe("Again?");
+});
+
+test("Enter asks, and Shift with Enter or an unfinished word doesn't", async () => {
+  await open(FILING);
+  script();
+  fireEvent.change(box(), { target: { value: "Capex?" } });
+  fireEvent.keyDown(box(), { key: "Enter", shiftKey: true });
+  fireEvent.keyDown(box(), { key: "Enter", isComposing: true });
+  expect(ask).not.toHaveBeenCalled();
+  fireEvent.keyDown(box(), { key: "Enter" });
+  await act(async () => {});
+  expect(ask).toHaveBeenCalledOnce();
+});
+
+test("How this was found lists the passages, their ranks and the times", async () => {
+  await open(FILING);
+  const send = script();
+  await put("And in 2018?");
+  await send(TRACE, token("It was 1."), end(), DONE);
+  const found = within(
+    answer()
+      .getByText(/^How this was found/)
+      .closest("details") as HTMLElement,
+  );
+  found.getByText("How this was found (1.9 s)");
+  const rows = found
+    .getAllByRole("row", { hidden: true })
+    .map((row) => [...row.children].map((cell) => cell.textContent));
+  expect(rows).toEqual([
+    ["Filing", "Page", "Rank by meaning", "Rank by words"],
+    ["3M_2018_10K.pdf", "39", "3", "1"],
+    ["3M_2018_10K.pdf", "60", "7", "none"],
+  ]);
+  found.getByText("What was 3M's capex in 2018?");
+  for (const time of ["420 ms", "31 ms", "12 ms", "640 ms", "1.9 s"]) found.getByText(time);
+});
+
+test("a question searched as it was asked isn't repeated", async () => {
+  await open(FILING);
+  const send = script();
+  await put(" What was 3M's capex in 2018? ");
+  await send(TRACE);
+  expect(answer().queryByText("Searched for")).toBeNull();
+});
+
+test("under every answer it says what the check proves", async () => {
+  await open(FILING);
+  const send = script();
+  await put("Capex?");
+  await send(TRACE, token("The documents don't say."), end(), { ...DONE, declined: true });
+  answer().getByText("Quotes are checked word for word. Whether they support the claim is not.");
+});
+
+test("the progress of the first filing is shown where the answers will be", async () => {
+  await open({ ...FILING, status: "processing", pages_done: 41 });
+  screen.getByText("3M_2018_10K.pdf is being read: page 41 of 160.");
+  screen.getByText("You can ask as soon as a filing has been read.");
+});
+
+test("without a filing the screen explains itself, and there is nothing to ask", async () => {
+  await open();
+  screen.getByRole("heading", { name: "Ask a filing, then check the answer on its page" });
+  expect(screen.queryByRole("textbox")).toBeNull();
+});

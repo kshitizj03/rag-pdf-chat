@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App } from "./App";
 import * as api from "./api";
+import { screenSize } from "./test-setup";
 
 vi.mock("./api", async (original) => ({
   ...(await original<typeof api>()),
@@ -116,6 +117,15 @@ test("ready documents are ticked at first, others can't be", async () => {
   expect(tick(PROCESSING.filename).checked).toBe(false);
   fireEvent.click(tick(READY.filename));
   expect(tick(READY.filename).checked).toBe(false);
+});
+
+test("announcements aren't silenced by a closed drawer", async () => {
+  screenSize.wide = false;
+  await open(READY);
+  screenSize.wide = true;
+  expect(document.getElementById("filings-panel")?.contains(screen.getByRole("status"))).toBe(
+    false,
+  );
 });
 
 test("a document that becomes ready is ticked, and an unticked one stays unticked", async () => {
