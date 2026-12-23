@@ -235,49 +235,29 @@ def _joined(text: str) -> str:
     return "".join(text.split())
 
 
-def _find(pieces: list[str], passage: str, page: str) -> list[tuple[int, int]]:
-    """Where on the page the checker found the pieces in the passage. Empty if that isn't certain.
-
-    A passage has the page's words in the page's order, but other whitespace between them.
-    """
-    body, wanted = _joined(page), _joined(passage)
-    start = body.find(wanted)
-    if start >= 0 and body.find(wanted, start + 1) < 0:
-        at = [i for i, c in enumerate(page) if not c.isspace()][start:]
-        return [
-            (at[len(_joined(passage[:first]))], at[len(_joined(passage[:last])) - 1] + 1)
-            for first, last in locate(pieces, passage) or []
-        ]
-
-    # Now and then the words of two columns come in another order. Then the quote must stand on the
-    # page only once: it must be gone when any end of a piece is blotted out. That end can't be a
-    # full stop, which `locate` may do without.
-    pieces = [*pieces[:-1], pieces[-1].rstrip(".,")]
-    spans = locate(pieces, page) or []
-    ends = {i for first, last in spans for i in (first, last - 1)}
-    if any(locate(pieces, f"{page[:i]}\0{page[i + 1 :]}") for i in ends):
-        return []
-    return spans
-
-
 def _boxes(words: list[tuple], passage: str, pieces: list[str]) -> list[list[float]]:
-    """One box for each piece of the quote and line of the page, or none if its place on the page
-    isn't certain."""
-    text, placed, line, above = "", [], 0, None
+    """One box for each piece and line, where the checker found the pieces in the passage. None if
+    the passage doesn't stand on the page exactly once."""
+    page, placed, line, above = "", [], 0, None
     for x0, y0, x1, y1, word in words:
-        if above:
-            # the line changes where a word's middle leaves the height of the word before it
-            if above[0] <= (y0 + y1) / 2 <= above[1]:
-                text += " "
-            else:
-                text += "\n"
-                line += 1
+        # the line changes where a word's middle leaves the height of the word before it
+        if above and not above[0] <= (y0 + y1) / 2 <= above[1]:
+            line += 1
         above = y0, y1
-        placed.append((len(text), len(text) + len(word), line, (x0, y0, x1, y1)))
-        text += word
+        start = len(page)
+        page += _joined(word)
+        placed.append((start, len(page), line, (x0, y0, x1, y1)))
+
+    # A passage has the page's words, but other whitespace between them. Now and then it has them in
+    # another order, and then the quote may stand elsewhere on the page too: better no box.
+    wanted = _joined(passage)
+    offset = page.find(wanted)
+    if offset < 0 or page.find(wanted, offset + 1) >= 0:
+        return []
 
     boxes = []
-    for first, last in _find(pieces, passage, text):
+    for span in locate(pieces, passage) or []:
+        first, last = (offset + len(_joined(passage[:position])) for position in span)
         lines = {}
         for start, end, line, (x0, y0, x1, y1) in placed:
             if start < last and end > first:

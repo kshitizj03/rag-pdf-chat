@@ -638,35 +638,52 @@ async def test_passage_from_elsewhere_is_refused(client, visitor, store, place):
     assert set(response.json()) == {"detail", "request_id"}
 
 
-@pytest.mark.parametrize(
-    "rows,pieces,places",
-    [
-        ([ROW, "Other income 5"], [ROW], [ROW]),
-        ([ROW, "Other income 5"], [f"{ROW}."], [ROW]),
-        ([ROW, "Other income 5", ROW], [ROW], []),
-        # one label, but two figures it could belong to
-        (["Net income", "310", "310"], ["Net income", "310"], []),
-        (["Net income", "310", "5"], ["Net income", "310"], ["Net income", "310"]),
-        (["5 5 5"], ["5 5"], []),
-    ],
-    ids=["once", "own full stop", "twice", "one piece twice", "pieces once", "overlapping"],
-)
-async def test_passage_that_cannot_be_placed(client, visitor, store, rows, pieces, places):
+async def test_row_that_the_page_reads_in_another_order(client, visitor, store, pool):
+    from app.citations import locate
+
     headers, me = await visitor()
-    data = make_page([(72, 100 + 20 * n, row) for n, row in enumerate(rows)])
-    document_id = await store(me, data=data, passages=[" ".join(["Otherwise read:", *rows])])
+    quote = "Net income (a) 310 290"
+    # with these sizes and heights the words come as "Net income 310 (a) 290", unlike the passage
+    row = [("Net income", 7, 100), ("(a)", 11, 105), ("310", 7, 100), ("290", 7, 105)]
+    with pymupdf.open(stream=make_page([(72, 790, quote)])) as doc:
+        for n, (text, size, y) in enumerate(row):
+            doc[0].insert_text((72 + 70 * n, y), text, fontsize=size)
+        for n in range(46):
+            line = f"{n} words that fill one line of this long page and so on"
+            doc[0].insert_text((72, 150 + 13 * n), line)
+        document_id = await store(me, data=doc.tobytes(), read=True)
+    async with pool.connection() as conn:
+        cursor = await conn.execute("SELECT text FROM passages WHERE position = 0")
+        (passage,) = await cursor.fetchone()
+    assert locate([quote], passage)
 
-    found = await boxes(client, headers, document_id, *pieces)
+    # the same row at the bottom isn't the one that was quoted
+    assert await boxes(client, headers, document_id, quote) == []
 
-    assert found == [around(text, 72, 100 + 20 * n) for n, text in enumerate(places)]
 
-
-async def test_passage_that_stands_on_the_page_twice_has_no_certain_place(client, visitor, store):
+@pytest.mark.parametrize("passage", ["Otherwise read: Net income 310", ROW])
+async def test_passage_without_one_certain_place(client, visitor, store, passage):
     headers, me = await visitor()
-    data = make_page([(72, 100, ROW), (72, 120, ROW)])
-    document_id = await store(me, data=data, passages=[ROW, ROW])
+    data = make_page([(72, 100, ROW), (72, 120, "Other income 5"), (72, 140, ROW)])
+    document_id = await store(me, data=data, passages=[passage])
 
-    assert await boxes(client, headers, document_id, ROW, passage=1) == []
+    assert await boxes(client, headers, document_id, ROW) == []
+    assert await boxes(client, headers, document_id, "Other income 5") == []
+
+
+def test_passage_with_other_spaces_than_the_page():
+    from app.pages import _boxes
+
+    long = "x" * 150
+    [passage] = split_page(f"Seelong {long} 310", 1, "a.pdf")
+    assert f"Seelong {long[:100]} {long[100:]} 310" == passage.text
+    words = [(n / 4, 0.1, n / 4 + 0.2, 0.2, w) for n, w in enumerate(["See", "long", long, "310"])]
+
+    assert _boxes(words, passage.text, ["Seelong"]) == [[0, 0.1, 0.45, 0.2]]
+    assert _boxes(words, passage.text, [long[:100], "310"]) == [
+        [0.5, 0.1, 0.7, 0.2],
+        [0.75, 0.1, 0.95, 0.2],
+    ]
 
 
 async def test_quote_over_two_lines(client, visitor, store):
