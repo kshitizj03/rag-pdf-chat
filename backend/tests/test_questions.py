@@ -3,7 +3,6 @@ import json
 import logging
 import re
 import socket
-import sys
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from uuid import uuid4
@@ -12,45 +11,12 @@ import httpx
 import pytest
 import uvicorn
 
+from app import questions
 from app.config import Settings
 from app.embed import ProviderUnavailable
 from tests.test_documents import count
 from tests.test_llm import open_requests
 from tests.test_search import add
-
-
-class StandInChecker:
-    """Until app.citations is merged: every marker is a found citation, all is one sentence."""
-
-    def __init__(self, question, hits):
-        self.hits, self.inside = hits, False
-
-    def feed(self, text):
-        events = []
-        for part in re.split(r"([\[\]])", text):
-            if part == "[":
-                self.inside = True
-            elif part == "]":
-                self.inside = False
-                cited = {"document_id": self.hits[0].document_id, "filename": "a.pdf", "page": 1}
-                events.append({"type": "citation", "number": 1, "found": True} | cited)
-            elif part and not self.inside:
-                events.append({"type": "token", "text": part})
-        return events
-
-    def finish(self):
-        return [
-            {"type": "sentence", "no_source": False, "numbers": []},
-            {"type": "done", "declined": False},
-        ]
-
-
-try:
-    import app.citations  # noqa: F401
-except ModuleNotFoundError:
-    sys.modules["app.citations"] = SimpleNamespace(Checker=StandInChecker)
-
-from app import questions  # noqa: E402
 
 UNAVAILABLE = "The answer model isn't available right now. Try again later."
 ASK = {"question": "What was secret-question capex?"}
@@ -185,10 +151,39 @@ async def test_answer_streams_in_order(make_client, visitor, fake_ai, document):
         ],
     }
     assert ms.keys() == {"rewrite", "embed", "search"} and ms["rewrite"] == 0
-    assert text(events).replace(" .", ".") == "The documents say."
-    assert citation["found"] and citation["document_id"] == str(document)
+    assert text(events) == "The documents say."
+    assert citation == {
+        "number": 1,
+        "document_id": str(document),
+        "filename": "a.pdf",
+        "page": 1,
+        "pieces": ["Capital expenditure was 1,577 secret-passage"],
+        "found": True,
+    }
+    assert dict(events)["sentence"] == {"no_source": False, "numbers": []}
     assert done["declined"] is False
     assert 0 <= done["ms"]["first_token"] <= done["ms"]["total"]
+
+
+async def test_flags_reach_the_stream(make_client, visitor, fake_ai, document):
+    answer = (
+        'Capex was $9,999 million [1 "Operating income was 9,999"].'
+        ' It was 1,577 in 2018 [1 "expenditure was 1,577"]. It rose.'
+    )
+    client = await make_client(**using(fake_ai(chat_answer=answer)))
+    headers, _ = await visitor()
+
+    response = await client.post("/api/questions", headers=headers, json=ASK)
+
+    events = parse(response.text)
+    assert [data["found"] for name, data in events if name == "citation"] == [False, True]
+    assert [data for name, data in events if name == "sentence"] == [
+        {"no_source": False, "numbers": ["9,999"]},
+        {"no_source": False, "numbers": []},
+        {"no_source": True, "numbers": []},
+    ]
+    assert text(events) == "Capex was $9,999 million. It was 1,577 in 2018. It rose."
+    assert events[-1][0] == "done"
 
 
 async def test_first_token_arrives_before_the_model_has_finished(serve, visitor, fake_ai, document):
@@ -470,7 +465,10 @@ async def test_visitor_who_stops_reading(
     """The answer waits for the visitor, and ends when they leave or after STREAM_SECONDS."""
     caplog.set_level(logging.INFO, "app")
     monkeypatch.setattr(questions, "STREAM_SECONDS", 30 if leaves else 3)
-    monkeypatch.setattr(questions, "LAST_EVENT_SECONDS", 0, raising=False)
+    monkeypatch.setattr(questions, "LAST_EVENT_SECONDS", 0)
+    # the real one would need seconds for the megabytes that fill the buffers
+    every = SimpleNamespace(feed=lambda text: [{"type": "token", "text": text}])
+    monkeypatch.setattr(questions, "Checker", lambda *args: every)
     url = await serve(**using(fake_ai()))
     headers, _ = await visitor()
     pieces, ended = 0, asyncio.Event()
