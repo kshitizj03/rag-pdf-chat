@@ -178,11 +178,11 @@ test("every problem has words", async () => {
     DONE,
   );
   answer().getByText("quote not found");
-  answer().getByText("10,858 and 7: not in source");
+  answer().getByText("10,858 and 7: not in a quote");
   answer().getByText("no source");
   answer().getByText("calculated: 1,577 / 32,765");
   expect(spoken()).toContain("quote not found");
-  expect(spoken()).toContain("10,858 and 7: not in source");
+  expect(spoken()).toContain("10,858 and 7: not in a quote");
   expect(spoken()).toContain("no source");
   expect(spoken()).toContain("calculated: 1,577 / 32,765");
 });

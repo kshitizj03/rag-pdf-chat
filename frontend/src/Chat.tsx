@@ -321,7 +321,7 @@ const sourceName = ({ number, filename, page }: Citation) =>
 const sumText = (expression: string) => `calculated: ${expression}`;
 
 const problems = ({ noSource, numbers }: Sentence) => [
-  ...(numbers.length ? [`${[...new Set(numbers)].join(" and ")}: not in source`] : []),
+  ...(numbers.length ? [`${[...new Set(numbers)].join(" and ")}: not in a quote`] : []),
   ...(noSource ? ["no source"] : []),
 ];
 

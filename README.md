@@ -16,12 +16,12 @@ The model must follow every claim with a short quote. The server checks each one
 | Check | If it fails, the screen says |
 |---|---|
 | The quote is in the passage, word for word | "quote not found" |
-| Every number is in a quote, in the question or in a checked sum | "1,234: not in source" |
+| Every number is in a quote, in the question or in a checked sum (a file name, a heading and, for years, the cited passage count too) | "1,234: not in a quote" |
 | Every factual sentence has a source | "no source" |
 
 A calculated figure shows its sum, and the server does the sum again.
 
-**A found quote doesn't prove the claim.** In the first run with the real model, all 40 quotes were real, but one
+**A found quote doesn't prove the claim.** In the first test on annual reports, every quote was real, but one
 answer gave the fourth quarter's margin as the whole year's. The highlighted page is there so that you can see this yourself.
 
 ## Run it

@@ -170,7 +170,7 @@ While streaming, the server holds back each marker until it is complete, then ch
 | Every piece of the quote is in that passage, word for word and in order, with at most one line of text skipped between pieces. Spacing and typographic differences are ignored, and a number must match a whole number | A numbered citation. Clicking it opens the page with each piece highlighted |
 | A piece is missing | The claim is marked "quote not found" |
 | The sum uses at least two quoted numbers, and the server gets the same result. Results of earlier checked sums and the constants 1, 2, 100 and 365 are allowed too | Marked "calculated", with the sum shown |
-| A number is in none of the quotes so far, the visitor's questions or the passage headers, even after allowing for units ("$8.7 billion" for 8,709 in millions), and isn't a checked sum. A year may also come from the text of a cited passage | Marked "not in source", with the number |
+| A number is in none of the quotes so far, the visitor's questions or the passage headers, even after allowing for units ("$8.7 billion" for 8,709 in millions), and isn't a checked sum. A year may also come from the text of a cited passage | Marked "not in a quote", with the number |
 | A factual sentence has no marker | Marked "no source" |
 
 If the documents don't contain the answer, the reply says so and shows no citations.
@@ -201,7 +201,7 @@ A "How this was found" panel shows the passages searched, their rank at each ste
 
 The first source of a finished answer opens by itself. Three columns need about 1100 px. Below that the source opens over the
 chat and the document list becomes a drawer. Sample questions will show on the empty chat once the demo filings are there.
-Keyboard use, focus and contrast meet WCAG AA, and markings never rely on colour alone.
+Keyboard use, focus and contrast aim to meet WCAG AA, and markings never rely on colour alone.
 
 ### API
 
@@ -227,7 +227,7 @@ The events of an answer, `trace` first and `done` or `error` last:
 | `sentence` | the sentence just sent is complete: whether it lacks a source, and which of its numbers do |
 | `done` or `error` | whether the question was declined, with times, or a plain message with a request ID |
 
-An answer has 120 seconds, then it ends with an `error` event.
+The model has 90 seconds for an answer, and the whole stream 120. After that it ends with an `error` event.
 
 ## Safety and limits
 
@@ -312,7 +312,7 @@ day.
 | Visitors can't see each other's documents | Test: every document and question route with a second visitor's token |
 | Limits work | Test: request number limit + 1 is refused, including when requests arrive together |
 | Many users at once | Load script with a fake 3-second model at 1, 10 and 50 users: time to first word and total time, v1 against v2. Both run in the same container size, 1 CPU and 2 GB. v2 is also measured at the live host's size, a tenth of a CPU and 512 MB. *Target: 10 simultaneous answers in under 5 seconds, where v1 took 12 seconds for 4* |
-| Quotes are checked and highlighted right | Tests on quotes, table rows, units and sums. In the first real run, 35 highlights were compared with the page by eye |
+| Quotes are checked and highlighted right | Tests on quotes, table rows, units and sums. In the first real run, 51 highlights were compared with the page by eye |
 | The demo works | After each deploy and once a day: ask one question on the live site and require a checked citation |
 
 Tests run against a real Postgres, with a fake model server and no API keys. CI runs linting, tests and the build on every push.
@@ -419,22 +419,26 @@ list had already been retired and answered `410`, which is why the model is a se
 
 ### First run with the real model
 
-On 2026-12-23, through the finished app: 18 questions on the two reports, 4 of them follow-ups, and 5 on two short sample documents that aren't
-filings. This was a check that the parts work together. The benchmark measures accuracy.
+On 2026-12-23, with the finished app: 18 questions on the two reports, 5 on two short sample documents, and 10 on a research paper (the
+[RAG paper](https://arxiv.org/abs/2005.11401), 19 pages). 5 of the 33 were follow-ups. This was a check that the parts work together. The
+benchmark measures accuracy.
 
 | Checked | Result |
 |---|---|
-| Quotes found in the document | 40 of 40 |
-| Highlights on the right words, compared with the page by eye (each different quote once) | 35 of 35 |
-| Questions the documents don't answer | 3 of 3 declined |
-| Questions they do answer | 16 of 20 right, 3 declined, 1 wrong |
+| Quotes found in the document | 56 of 57 |
+| Highlights on the right words, compared with the page by eye (each different quote once) | 51 of 51 |
+| Questions the documents don't answer | 5 of 5 declined |
+| Questions they do answer | 22 of 28 right, 4 declined, 2 wrong |
 | Time | Search about 0.01 s, first words usually 0.6 to 1.0 s, 15 s in the worst case, waiting for the model |
 
-The four misses are left as they are until the benchmark, because tuning on 18 questions could make others worse:
+The six misses are left as they are until the benchmark, because tuning on so few questions could make others worse:
 
 - **Wrong, with a real quote:** 3M's operating margin for 2018 was given as 22.4%, which is the fourth quarter's. The year's was 22.0%.
+- **Wrong, and marked as such:** a score from the paper's development set (44.0) instead of the test set (44.5). The quote skipped several table
+  rows, so the answer was marked "quote not found".
 - **Page not found (2):** Coca-Cola's number of employees, and a comparison of both companies where all ten passages came from one report.
 - **Calculation not attempted (1):** Coca-Cola's free cash flow, which the report defines but doesn't state.
+- **Declined although the table was found (1):** the follow-up to the question about that score.
 
 **Why the models don't run inside the app.** Also tested, with a full CPU and 2 GB: embedding took 0.25 seconds per passage, reranking
 20 passages took 2.3 seconds even with a smaller reranker, and memory reached 482 MB. A tenth of a CPU would be about ten times slower.
