@@ -3,13 +3,16 @@
 Ask a question about a PDF and get an answer whose quotes are checked against the document. Click a source and the page
 opens with the quoted words highlighted.
 
-![A question about Nike's staff, its answer with a source, and next to it page 8 of Nike's annual report with the quoted words highlighted](docs/screenshot.png)
+**Try it: [ask-and-cite.kshitizj.workers.dev](https://ask-and-cite.kshitizj.workers.dev)**
 
-It works with any PDF that has text, up to 300 pages and 20 MB. Scanned pages are not supported. Five annual reports
-are there to try it without an upload, and three sample questions have recorded answers that open even while the server is away.
+[![A question about Nike's staff, its answer with a source, and next to it page 8 of Nike's annual report with the quoted words highlighted](docs/screenshot.png)](https://ask-and-cite.kshitizj.workers.dev)
 
-**Status:** it runs on your machine, the public demo is being set up. An accuracy benchmark comes next. The design and the
-measurements so far are in [docs/DESIGN.md](docs/DESIGN.md).
+It works with any PDF that has text, up to 300 pages and 20 MB (10 MB on the live site). Scanned pages are not supported. Five
+annual reports are there to try it without an upload. The live server sleeps when nobody visits and takes about half a minute to
+wake. Three sample questions have recorded answers that open at once, even then.
+
+**Status:** live since 2026-12-23, on free plans only. An accuracy benchmark comes next. The design and the measurements so far
+are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## What is checked, and what isn't
 
@@ -118,6 +121,8 @@ Three free plans, no payment card. They stop at their limit instead of charging:
 
 3. **Cloudflare:** in `frontend/`, run `npm ci` and `npx wrangler login`. Set `VITE_API_URL` to Render's address, `VITE_SITE_URL` to the one
    in `SITE_ORIGIN` and `VITE_MAX_UPLOAD_MB` to `10`, then run `npm run deploy`.
+
+After a change of `backend/`, start a deploy in Render by hand if it doesn't start one itself.
 
 [docs/DESIGN.md](docs/DESIGN.md#hosting) says what each setting is for, how to add the reports and how to check the site.
 

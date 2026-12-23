@@ -368,7 +368,8 @@ Tests run against a real Postgres, with a fake model server and no API keys. CI 
 ## Hosting
 
 Everything is on a free plan with no payment card, and stops at its limit instead of charging. Limits were checked on
-2026-12-22 and 2026-12-23. Nothing is deployed yet: this section describes the plan, and what was tried on one machine.
+2026-12-22 and 2026-12-23. The app is live at [ask-and-cite.kshitizj.workers.dev](https://ask-and-cite.kshitizj.workers.dev) since
+2026-12-23, with the API and the database in Singapore.
 
 | Part | Service | Free limit that matters | At the limit |
 |---|---|---|---|
@@ -543,7 +544,7 @@ one. The site-wide limits are checked before any model call.
 **Ruled out:** Google Cloud Run and paid Gemini (both need a card), Gemini's free tier (its terms don't allow it for apps offered to people in
 the EU, UK or Switzerland), and Hugging Face Docker Spaces (now needs a paid plan).
 
-The demo will ship with 5 filings from the benchmark's list, already processed: 3M 2018, Apple 2022, Microsoft 2023, Netflix 2022 and Nike 2021.
+The demo has 5 filings from the benchmark's list, already processed: 3M 2018, Apple 2022, Microsoft 2023, Netflix 2022 and Nike 2021.
 The sample questions were written for this project. Each was asked three times and is only used because it was right every time.
 
 **Rehearsal, 2026-12-23.** On a development machine, with the settings above, a tenth of a CPU, 512 MB and a stand-in for Workers AI, and the site from
@@ -558,6 +559,18 @@ Cloudflare's local server (`wrangler dev`):
 | Another origin | The browser refuses it the API's answers, and refuses to show the site in a frame |
 | Idle worker | No database query in a minute, from 90 s after its last work. An upload was then ready within 4 s |
 
+**The live site, 2026-12-23.** With one visitor:
+
+| Checked | Result |
+|---|---|
+| `smoke.py` | Passes |
+| Waking up | The API answered 22 s after the first request. Tried once |
+| An own question | The first source after about 2 s, its page about 1 s later |
+| A small upload | Ready after 2.2 s |
+| Memory | 166 of 512 MB after reading the five reports and these checks |
+| A restart in the middle of a report | The worker went on at page 110 of 160 |
+| A push to `main` | Render didn't deploy it, although that is switched on, so a deploy is started by hand |
+
 
 ## Order of work
 
@@ -567,12 +580,12 @@ Each step ends with something that works and is merged. The live link comes thir
    streaming, Neon, and embedding, reranking and chat on Workers AI, called from Render. Done 2026-12-22.
 1. **Foundation:** tag v1, new database, upload, worker, crash tests, CI. Done 2026-12-22.
 2. **Ask and cite:** passages, merged search, checked citations, page highlights, the new screen. Done 2026-12-23.
-3. **Launch:** limits, deployment, daily check. The project can be shown from here on. Built 2026-12-23, not live:
+3. **Launch:** limits, deployment, daily check. The project can be shown from here on. Live since 2026-12-23:
    - Done: five demo filings and sample questions with recorded answers and highlighted pages.
    - Done: the worker polls rarely when idle and is woken by an upload, so that the database can sleep.
    - Changed: lower fixed limits instead of a shared daily model budget, and a limit on page images.
    - Accepted risk: a determined visitor can still keep the database awake.
-   - Left: create the services, upload the site, and compare the real use with the [free limits](#hosting) after two days.
+   - Left: compare the real use with the [free limits](#hosting) after two days.
 4. **Search benchmark:** part 1, the reranker, and final defaults.
 5. **Answer benchmark:** part 2, then a README with final numbers.
 
