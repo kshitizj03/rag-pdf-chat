@@ -78,7 +78,7 @@ async def claim(pool: AsyncConnectionPool, lease_seconds: int, max_attempts: int
               WHERE run_after <= now() AND attempts < %(max_attempts)s
                 AND (delete_after IS NULL OR delete_after > now())
                 AND (status = 'queued' OR (status = 'processing' AND lease_expires_at < now()))
-              ORDER BY created_at
+              ORDER BY run_after  -- not by age: one that keeps being put back would block the rest
               FOR UPDATE SKIP LOCKED LIMIT 1
             )
             RETURNING id, lease_token, pages_done, filename

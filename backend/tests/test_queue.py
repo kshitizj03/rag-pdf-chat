@@ -52,7 +52,7 @@ async def all_connections(pool):
 async def test_claims_oldest_first_and_only_once(pool, make_document):
     newer = await make_document(status="queued")
     older = await make_document(status="queued")
-    age = "UPDATE documents SET created_at = created_at - interval '1 hour' WHERE id = %s"
+    age = "UPDATE documents SET run_after = run_after - interval '1 hour' WHERE id = %s"
     await sql(pool, age, older)
 
     first = await claim(pool)
@@ -63,6 +63,17 @@ async def test_claims_oldest_first_and_only_once(pool, make_document):
     leases = await asyncio.gather(*(claim(pool) for _ in range(5)))
     assert sorted(lease.document_id for lease in leases if lease) == sorted([older, newer])
     assert leases.count(None) == 3
+
+
+async def test_a_document_put_back_lets_the_others_go_first(pool, make_document):
+    first = await make_document(status="queued")
+    second = await make_document(status="queued")
+    lease = await claim(pool)
+    assert lease.document_id == first
+    await queue.retry_later(pool, lease, 0, count_attempt=False)
+
+    assert (await claim(pool)).document_id == second
+    assert (await claim(pool)).document_id == first
 
 
 async def test_claim_skips_rows_locked_by_others(pool, make_document):
