@@ -15,6 +15,9 @@ DPI = 130
 MAX_SIDE = 1600
 # for one call: the worker holds and splits it all. The densest ten pages of our filings have 66,000
 MAX_CHARACTERS = 300_000
+# one page's words, joined: more than a printed page holds, and searching keeps what it was given.
+# A page with more has nothing to search
+MAX_PAGE_TEXT = 50_000
 UNREADABLE = "This PDF could not be read."
 PASSWORD_PROTECTED = "This PDF is password-protected."
 TOO_MUCH_TEXT = "This PDF has too much text."
@@ -93,13 +96,13 @@ def _page_words(doc, number: int) -> list[tuple[float, float, float, float, str]
         return None
     page = doc[number - 1]
     width, height = page.rect.width, page.rect.height
-    words, total = [], 0
+    words, length = [], -1  # of the words with one character between each
     shown = _shown_textpage(page, pymupdf.TEXTFLAGS_WORDS)
     for x0, y0, x1, y1, word, *_ in page.get_text("words", sort=True, textpage=shown):
         word = _clean(word)
-        total += len(word)
-        if total > MAX_CHARACTERS:
-            raise _TooMuchText
+        length += len(word) + 1
+        if length > MAX_PAGE_TEXT:
+            return []
         box = (x0 / width, y0 / height, x1 / width, y1 / height)
         words.append((*map(_on_page, box), word))
     return words

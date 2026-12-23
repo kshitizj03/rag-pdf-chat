@@ -632,13 +632,15 @@ async def test_boxes_only_for_what_the_visitor_can_see(client, visitor, store):
     assert len(await boxes(client, headers, document_id, "two", page=2)) == 1
 
 
-async def test_page_with_absurdly_much_text_is_not_searched(client, visitor, store, monkeypatch):
-    from app import pages
-
-    monkeypatch.setattr(pages, "MAX_PAGE_TEXT", 10)
+async def test_page_with_absurdly_much_text_is_shown_but_not_searched(client, visitor, store):
     headers, me = await visitor()
+    with pymupdf.open() as doc:
+        text = "\n".join(["word " * 100] * 800)  # 400,000 characters
+        doc.new_page().insert_text((10, 10), text, fontsize=1, lineheight=1.0)
+        document_id = await store(me, data=doc.tobytes(deflate=True))
 
-    assert await boxes(client, headers, await store(me, data=make_page(TABLES)), "Segment") == []
+    assert await boxes(client, headers, document_id, "word") == []
+    assert (await client.get(url(document_id), headers=headers)).status_code == 200
 
 
 async def test_slow_pages_of_one_visitor_do_not_shut_out_another(
@@ -721,3 +723,52 @@ async def test_body_limit_fits_the_longest_quote(client, visitor, store, caplog)
 
     assert response.status_code == 413
     assert "secret" not in response.text + caplog.text
+
+
+async def test_search_keeps_the_visitors_turn_but_not_the_readers(
+    client, visitor, store, monkeypatch
+):
+    from app import pages
+
+    mine, me = await visitor()
+    theirs, other = await visitor()
+    my_document, their_document = await store(me), await store(other)
+    searching, started, finish = [], threading.Event(), threading.Event()
+
+    def slow(words, pieces):
+        searching.append(pieces)
+        started.set()
+        finish.wait(10)
+        return []
+
+    monkeypatch.setattr(pages, "_boxes", slow)
+    first = asyncio.create_task(boxes(client, mine, my_document, "one"))
+    await asyncio.to_thread(started.wait, 10)
+    second = asyncio.create_task(boxes(client, mine, my_document, "two"))
+    response = await asyncio.wait_for(client.get(url(their_document), headers=theirs), 5)
+    await asyncio.sleep(0.5)
+
+    assert response.status_code == 200
+    assert searching == [["one"]]  # the same visitor's next search waits for this one
+    finish.set()
+    assert [await first, await second] == [[], []]
+
+
+@pytest.mark.parametrize("declared", [True, False], ids=["content-length", "chunked"])
+@pytest.mark.parametrize("path", [f"/api/documents/{uuid4()}/pages/1/boxes", "/api/questions"])
+async def test_huge_body_without_a_token_is_cut_off(client, path, declared):
+    sent = 0
+
+    async def body():
+        nonlocal sent
+        for _ in range(100):
+            sent += 1
+            yield b"0" * (64 * 1024)
+
+    headers = {"Content-Type": "application/json"}
+    if declared:
+        headers["Content-Length"] = str(100 * 64 * 1024)
+    response = await client.post(path, headers=headers, content=body())
+
+    assert response.status_code == 413
+    assert sent == 0 if declared else sent < 10

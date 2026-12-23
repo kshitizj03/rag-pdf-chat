@@ -28,8 +28,6 @@ MAX_FAILED_SECONDS = 3600
 MAX_FAILED = 100
 # requests of one visitor in the queue. The server takes 50 connections in all
 MAX_WAITING = 20
-# more than a printed page holds. locate keeps what it was given, at 10 MB for 300,000 characters
-MAX_PAGE_TEXT = 50_000
 # the longest quote takes 7,300 bytes when every character is written as two \u escapes
 MAX_BODY_BYTES = 8 * 1024
 NOT_SHOWN = "This page can't be shown right now."
@@ -70,8 +68,11 @@ class Pages:
         operation: str,
         page: int,
         client_gone: Callable[[], bool],
+        then: Callable | None = None,
     ):
-        """`PdfReader.<operation>` on the document.
+        """`PdfReader.<operation>` on the document, then `then` on its result, in a thread.
+
+        `then` runs after the reader is free for others, but still as this visitor's one request.
 
         None if the document or the page is not there, or nobody waits for the answer any more.
         Raises PdfTimeout or BadPdf when it can't be done now.
@@ -92,7 +93,11 @@ class Pages:
                 raise PdfTimeout
             if client_gone():
                 return None
-            return await self._read(pool, document_id, operation, page)
+            result = await self._read(pool, document_id, operation, page)
+            if then and result is not None:
+                held.pop().release()  # _turn
+                result = await asyncio.to_thread(then, result)
+            return result
         except TimeoutError:
             raise PdfTimeout from None
         finally:
@@ -183,7 +188,14 @@ class Pages:
         shutil.rmtree(self._folder, ignore_errors=True)
 
 
-async def _read(request: Request, visitor_id: int, document_id: UUID, operation: str, page: int):
+async def _read(
+    request: Request,
+    visitor_id: int,
+    document_id: UUID,
+    operation: str,
+    page: int,
+    then: Callable | None = None,
+):
     pool = request.app.state.pool
     async with pool.connection() as conn:
         visible = await visible_documents(conn, visitor_id, only=[document_id])
@@ -198,7 +210,9 @@ async def _read(request: Request, visitor_id: int, document_id: UUID, operation:
     watcher = asyncio.create_task(hang_up())
     pages = request.app.state.pages
     try:
-        result = await pages.read(pool, visitor_id, document_id, operation, page, watcher.done)
+        result = await pages.read(
+            pool, visitor_id, document_id, operation, page, watcher.done, then
+        )
     except (BadPdf, PdfTimeout):
         raise HTTPException(503, NOT_SHOWN) from None
     finally:
@@ -231,8 +245,6 @@ def _boxes(words: list[tuple], pieces: list[str]) -> list[list[float]]:
         above = y0, y1
         placed.append((len(text), len(text) + len(word), line, (x0, y0, x1, y1)))
         text += word
-    if len(text) > MAX_PAGE_TEXT:
-        return []
     # first as lines that follow each other, then wherever on the page the pieces are
     spans = locate(pieces, text) or locate(pieces, text, max_skipped_lines=None) or []
 
@@ -266,6 +278,5 @@ async def page_boxes(
     request: Request,
     visitor_id: int = Depends(current_visitor),
 ):
-    words = await _read(request, visitor_id, document_id, "page_words", page)
-    # in a thread: on the live host a full page takes long enough to hold up other requests
-    return {"boxes": await asyncio.to_thread(_boxes, words, quote.pieces)}
+    search = partial(_boxes, pieces=quote.pieces)
+    return {"boxes": await _read(request, visitor_id, document_id, "page_words", page, search)}

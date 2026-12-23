@@ -262,18 +262,17 @@ def test_words_are_where_they_are_shown(shared_child, pdf_file, rotation):
         assert y1 == pytest.approx((y + 3) / 842, abs=0.01)
 
 
-def test_too_much_text_on_one_page_of_words(reader, pdf_file):
-    from app.pdf import BadPdf
-
+def test_a_page_with_too_much_text_has_nothing_to_search(reader, pdf_file):
     with pymupdf.open() as doc:
         page = doc.new_page()
-        text = "\n".join(["word " * 100] * 800)
+        text = "\n".join(["word " * 100] * 800)  # 400,000 characters
         page.insert_text((10, 10), text, fontsize=1, lineheight=1.0)
         path = pdf_file(doc.tobytes(deflate=True))
-    reader.timeout_seconds = 60
-    with pytest.raises(BadPdf) as error:
-        reader.page_words(path, 1)
-    assert error.value.reason == "This PDF has too much text."
+    reader.page_count(path)
+    pid = reader._process.pid
+    assert reader.page_words(path, 1) == []
+    assert reader.page_count(path) == 1
+    assert reader._process.pid == pid  # nothing went wrong
 
 
 TABLE = [
