@@ -123,6 +123,12 @@ def flagged(answer, question="", **options):
         (f"Sales {SALES}. Capex {CAPEX}. That is 4.8% [= 1,577 / 32,765].", "1,577 / 32,765"),
         (f"The rest was $31.2 billion {SALES} {CAPEX} [= 32,765 − 1,577].", "32,765 − 1,577"),
         (f"It fell by $31,188 {SALES} {CAPEX} [= -(32,765) + 1,577].", "-(32,765) + 1,577"),
+        (f"It was 4.8% {SALES} {CAPEX} [= $1,577 / $32,765 * 100].", "$1,577 / $32,765 * 100"),
+        (f"It was 4.8% {SALES} {CAPEX} [$ 1,577 / $32,765].", "$ 1,577 / $32,765"),
+        (
+            'It rose 14.9% [2 "Total Company ... $1,577 $1,373"] [= 1,577 / 1,373 - 1].',
+            "1,577 / 1,373 - 1",
+        ),
         (f"It was 51,670,405 {SALES} {CAPEX} [= 1,577 × 32,765].", "1,577 × 32,765"),
     ],
 )
@@ -137,7 +143,9 @@ def test_checked_sum(answer, expression):
     [
         "32,765 - 1,577",  # another result
         "1,577 / 32,766",  # not quoted
-        "1,577 / 32,765 * 100",
+        "1,577 / 32,765 * 1,000",
+        "$1,577 $32,765",
+        "1,577 / 32,765 $",
         "1,577 ** 1,577",
         "1,577 // 32,765",
         "1,577 / (32,765 - 32,765)",
@@ -159,6 +167,20 @@ def test_sum_that_does_not_check_out(expression):
     assert fields(events, "sum", "expression") == []
     assert fields(events, "sentence", "numbers") == [["4.8"]]
     assert "".join(fields(events, "token", "text")) == "It was 4.8%."
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        f"It was 157,700 {CAPEX} [= 1,577 * 100].",
+        f"It was 1.577 {CAPEX} [= 1,577 / 1,000].",
+        f"It was 99 {CAPEX} [= 100 - 1].",
+    ],
+)
+def test_sum_needs_two_quoted_numbers(answer):
+    events = check(answer)
+    assert fields(events, "sum", "expression") == []
+    assert len(fields(events, "sentence", "numbers")[0]) == 1
 
 
 def test_deeply_nested_sum():
@@ -206,7 +228,7 @@ def test_sum_with_another_result_than_stated():
         ("in FY2018", []),
         ("in FY2019", ["2019"]),
         ("a 12-month period", ["12"]),
-        ("page 63", []),  # in a header
+        ("63 of them", ["63"]),  # only the page number in a header
         ("the 7 markets", []),  # in the question
         ("7 billion", ["7"]),
         ("item [2]", []),
@@ -226,6 +248,16 @@ def test_numbers_of_other_quotes():
     assert flagged(f"Sales were $32,765 million. Yes {SALES}.") == ["32,765"]
     assert flagged('Sales were $32,765 million [1 "Sales of $ 32,765"].') == ["32,765"]
     assert flagged("Sales were 2018.", "What were 3M's FY2018 sales?", passages=[]) == []
+
+
+def test_numbers_in_headers():
+    from app.citations import Checker
+    from app.search import Hit
+
+    header = "Plan 7 | page 9 | v3 | page 62 | Costs | Phase 4"
+    checker = Checker("", [Hit(DOCUMENT, "a.pdf", 62, header, "", 1, None)])
+    checker.feed("It has 7, 9, 3 and 4 but 62.")
+    assert checker.finish()[0]["numbers"] == ["3", "62"]  # v3 is a name
 
 
 def test_rounded_numbers():

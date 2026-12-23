@@ -105,8 +105,9 @@ def locate(
 
 
 DIGITS = r"(?>[0-9]{1,3}(?:,[0-9]{2,3})*,[0-9]{3}(?![0-9])|[0-9]+)(?:\.[0-9]++)?+"
+CURRENCY = r"[$€£₹]\s*+"
 NUMBER = re.compile(
-    r"(?P<name>[^\W\d_][-\u2010\u2011]?)?(?P<currency>[$€£₹]\s*+)?(?<![0-9])(?<![0-9]\.)"
+    rf"(?P<name>[^\W\d_][-\u2010\u2011]?)?(?P<currency>{CURRENCY})?(?<![0-9])(?<![0-9]\.)"
     rf"(?P<digits>{DIGITS})"
     r"(?=(?P<gap>\s*+)(?P<unit>%|[^\W\d_]++)?(?P<code>[-\u2010\u2011][A-Z])?)"
 )
@@ -192,20 +193,25 @@ OPERATORS = {
 }
 
 
+CONSTANTS = {Decimal(1), Decimal(100)}  # "a / b * 100" and "a / b - 1" are percentages
+
+
 def _calculate(expression: str, quoted: set[Decimal]) -> Decimal | None:
-    """The result of a sum of quoted numbers, or None."""
+    """The result of a sum of at least two quoted numbers, or None."""
     if len(expression) > MAX_SUM:
         return None
     values: list[Decimal] = []
 
     def index(m: re.Match) -> str:
-        values.append(Decimal(m[0].replace(",", "")))
+        values.append(Decimal(m[1].replace(",", "")))
         return f" {len(values) - 1} "
 
     # each number becomes its index, so that Python's parser can read the sum
     plain = "".join(SAME.get(c, c) for c in expression).replace("×", "*").replace("÷", "/")
-    plain = " ".join(re.sub(DIGITS, index, plain).split())
-    if len(values) < 2 or not quoted.issuperset(values) or re.search(r"[^0-9 +*/()-]", plain):
+    plain = " ".join(re.sub(rf"(?:{CURRENCY})?({DIGITS})", index, plain).split())
+    if sum(value in quoted for value in values) < 2 or not (quoted | CONSTANTS).issuperset(values):
+        return None
+    if re.search(r"[^0-9 +*/()-]", plain):
         return None
 
     def result(node: ast.expr) -> Decimal:
@@ -226,8 +232,8 @@ def _calculate(expression: str, quoted: set[Decimal]) -> Decimal | None:
 
 CITATION = re.compile(r"\[\s*+([0-9]++)\s*+[,:]?\s*+[\"“”„](.*)", re.DOTALL)
 SUM = re.compile(r"\[\s*+=")
-UNDECIDED = re.compile(rf"\[[\s0-9.,:+*/×÷(){DASHES}-]*+\]?")
-BARE_SUM = re.compile(rf"[0-9)]\s*+[+*/×÷{DASHES}-]\s*+[0-9(]")
+UNDECIDED = re.compile(rf"\[[\s0-9.,:+*/×÷()$€£₹{DASHES}-]*+\]?")
+BARE_SUM = re.compile(rf"[0-9)]\s*+[+*/×÷{DASHES}-]\s*+(?:{CURRENCY})?[0-9(]")
 
 SENTENCE_END = re.compile(r"[.!?][\"'”’)\]*_]*$")
 # ponytail: "He joined Acme Inc. The company grew" stays one sentence, which only makes the
@@ -246,7 +252,12 @@ class Checker:
 
     def __init__(self, question: str, hits: list[Hit]):
         self.hits = hits
-        context = [question, *(hit.header for hit in hits)]
+        context = [question]
+        for hit in hits:
+            # Only the title and the heading count. A heading has no digits, so the last match is
+            # the page number, whatever the title contains.
+            title, _, heading = hit.header.rpartition(f" | page {hit.page}")
+            context += [title, heading]
         self.sources = {
             Source(number.value, number.scale, any_unit=False)
             for text in context
