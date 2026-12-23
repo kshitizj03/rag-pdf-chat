@@ -195,6 +195,55 @@ def test_stuck_child_ends_itself(reader, pdf_file, tmp_path):
     assert reader._process.exitcode == -signal.SIGALRM
 
 
+def make_noise_pdf():
+    """One page whose picture takes megabytes, so the child can't send it without a reader."""
+    noise = pymupdf.Pixmap(pymupdf.csRGB, 1000, 1000, os.urandom(3_000_000), False)
+    with pymupdf.open() as doc:
+        page = doc.new_page(width=1000, height=1000)
+        page.insert_image(page.rect, pixmap=noise)
+        return doc.tobytes()
+
+
+def test_a_reply_that_stops_halfway_ends_the_call(reader, pdf_file, monkeypatch):
+    from app.pdf import PdfTimeout
+
+    path = pdf_file(make_noise_pdf())
+    reader.page_count(path)
+    pid = reader._process.pid
+    receive = type(reader._conn).recv
+
+    def stop_first(conn):
+        assert conn.poll(10)  # the answer has begun, and is larger than what the pipe holds
+        os.kill(pid, signal.SIGSTOP)
+        return receive(conn)
+
+    rescue = threading.Timer(10, os.kill, (pid, signal.SIGKILL))  # so that a failure ends too
+    rescue.start()
+    started = time.monotonic()
+    with monkeypatch.context() as patch, pytest.raises(PdfTimeout):
+        patch.setattr(type(reader._conn), "recv", stop_first)
+        reader.page_png(path, 1)
+    assert time.monotonic() - started < reader.timeout_seconds + 2
+    rescue.cancel()
+    assert reader.page_count(path) == 1
+
+
+def test_child_ends_itself_when_nobody_takes_its_answer(reader, pdf_file):
+    path = pdf_file(make_noise_pdf())
+    reader.page_count(path)
+    reader._conn.send(("page_png", str(path), (1,), 1))
+    reader._process.join(10)
+    assert reader._process.exitcode == -signal.SIGALRM
+
+
+def test_child_started_ahead_is_the_one_that_works(reader, pdf_file):
+    reader.start()
+    pid = reader._process.pid
+    reader.start()
+    assert reader.page_count(pdf_file()) == 3
+    assert reader._process.pid == pid
+
+
 def test_idle_child_is_not_ended(reader, pdf_file):
     reader.timeout_seconds = 0.5
     path = pdf_file()
