@@ -4,6 +4,7 @@ import signal
 import threading
 import time
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
 from uuid import uuid4
 
 import psycopg
@@ -615,3 +616,70 @@ async def test_page_with_absurdly_much_text_is_not_searched(client, visitor, sto
     headers, me = await visitor()
 
     assert await boxes(client, headers, await store(me, data=make_page(TABLES)), "Segment") == []
+
+
+async def test_slow_pages_of_one_visitor_do_not_shut_out_another(
+    make_client, visitor, store, monkeypatch
+):
+    client = await make_client(pdf_timeout_seconds=2)
+    mine, me = await visitor()
+    theirs, other = await visitor()
+    slow, normal = await store(me), await store(other)
+    # every page takes this long: under the limit, so no document ever counts as failed
+    reader = pages_of(client)._reader
+    monkeypatch.setattr(reader, "page_png", lambda path, page: time.sleep(1.2) or b"png")
+
+    flood = [asyncio.create_task(client.get(url(slow), headers=mine)) for _ in range(19)]
+    await asyncio.sleep(0.5)
+    response = await client.get(url(normal), headers=theirs)
+
+    assert response.status_code == 200
+    assert {r.status_code for r in await asyncio.gather(*flood)} == {200, 503}
+    assert pages_of(client)._waiting == pages_of(client)._queues == {}
+
+
+async def test_a_failing_document_is_left_alone_longer_each_time(
+    client, visitor, store, monkeypatch
+):
+    from app import pages
+    from app.pdf import PdfTimeout
+
+    now = 0
+    monkeypatch.setattr(pages, "time", SimpleNamespace(monotonic=lambda: now))
+    headers, me = await visitor()
+    document_id = await store(me)
+    fails, calls = True, []
+
+    def page_png(path, page):
+        calls.append(now)
+        if fails:
+            raise PdfTimeout
+        return None if page > 3 else b"png"
+
+    monkeypatch.setattr(pages_of(client)._reader, "page_png", page_png)
+
+    async def tried(after, page=1):
+        """Ask for a page that many seconds later. Did the reader get it?"""
+        nonlocal now
+        now += after
+        before = len(calls)
+        await client.get(url(document_id, page), headers=headers)
+        return len(calls) > before
+
+    assert await tried(0)
+    for wait in (30, 60, 120, 240, 480, 960, 1920, 3600, 3600):
+        assert not await tried(wait - 1), wait
+        assert await tried(1), wait
+
+    fails = False
+    assert await tried(3600, page=4)  # there is no such page, which proves nothing
+    fails = True
+    assert await tried(0)
+    assert not await tried(3599)
+
+    fails = False
+    assert await tried(1)  # a page that works: all is forgotten
+    fails = True
+    assert await tried(0)
+    assert not await tried(29)
+    assert await tried(1)
