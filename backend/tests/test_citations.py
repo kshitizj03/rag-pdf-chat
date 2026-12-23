@@ -644,7 +644,14 @@ def test_other_brackets_are_text(text):
         "on Dec. 31 it rose",
         "1. Sales rose",
         f"Sales {SALES} were 3.5% higher",
-        "Is it 3.5? yes",
+        "it owns brands, e.g. soap, i.e. cleaning",
+        "it sells soap, tape, etc. and glue",
+        "it was no. seven, No. seven, approx. five, vs. six and cf. page nine",
+        "Lewis et al. showed it",
+        "Lewis et al. (2020) showed it",
+        "the cost (incl. tax) and incl. fees",
+        "on Dec. the last it rose",
+        "3M Inc. reported, as did Acme Ltd. in May",
     ],
 )
 def test_one_sentence(text):
@@ -658,6 +665,10 @@ def test_one_sentence(text):
         "It rose! 3M fell",
         "It “rose.” It fell",
         "It rose\nit fell",
+        "It rose. it fell",
+        "It rose! it fell",
+        "Is it 3.5? yes",
+        "It sells soap, etc. The rest fell",
         "It was 3.5. It fell",
         "No. It fell",
         "**It rose.** It fell",
@@ -791,3 +802,50 @@ def test_middle_labels_come_from_the_figures_row(pieces):
     assert [text[a:b] for a, b in spans] == pieces
     row = text.rindex("Net income")
     assert all(start >= row for start, _ in spans[1:])
+
+
+@pytest.mark.parametrize(
+    "marker",
+    [
+        '[1 "The label [“net”] denotes sales"]',
+        '[1 "The label ["net"] denotes sales"]',
+        '[1 "The label [“net”]"]',
+        '[1 "label [so-called “net”] denotes"]',
+    ],
+)
+def test_quotation_in_brackets_inside_a_quote(marker):
+    passage = "The label [“net”] denotes sales. The label [so-called “net”] denotes nothing."
+    events = check(f"Yes {marker}.", passages=[passage])
+    assert fields(events, "citation", "found") == [True]
+    assert fields(events, "citation", "pieces") == [[marker[4:-2]]]
+    assert "".join(fields(events, "token", "text")) == "Yes."
+
+
+@pytest.mark.parametrize(
+    "rest",
+    [
+        " denotes sales. It rose.",
+        ". It rose " + "very " * 300 + "much.",
+        f". It rose {SALES}. It fell [= 1 + 1].",
+        '. It rose [1 "label [“net”]. It fell.',
+    ],
+)
+def test_marker_that_is_never_closed_swallows_no_more(rest):
+    passage = "The label [“net”] denotes sales. Net sales $ 32,765"
+    events = check(f'Yes [1 "label [“net”]{rest}', passages=[passage])
+    shown = re.sub(r" \[(?:1 \"[^\]]*\"?|= 1 \+ 1)\]", "", rest)
+    assert "".join(fields(events, "token", "text")) == f"Yes{shown}"
+
+
+def test_lower_case_starts_a_sentence():
+    passage = "The company reported revenue growth"
+    answer = f'The company went bankrupt. it reported revenue growth [1 "{passage}"].'
+    events = check(answer, passages=[passage])
+    assert fields(events, "sentence", "no_source") == [True, False]
+
+
+@pytest.mark.parametrize("word", "but however although though yet still".split())
+def test_a_claim_is_not_a_refusal(word):
+    events = check(f"The documents don't say whether it failed {word} it definitely did.")
+    assert fields(events, "sentence", "no_source") == [True]
+    assert events[-1]["declined"] is False

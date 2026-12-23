@@ -376,6 +376,8 @@ def _calculate(expression: str, quoted: dict[Decimal, set[int | None]]) -> Sourc
 
 CITATION = re.compile(r"\[\s*+([0-9]++)\s*+[,:]?\s*+[\"“”„](.*)", re.DOTALL)
 SUM = re.compile(r"\[\s*+=")
+QUOTATION_IN_BRACKETS = re.compile(r"\[[^\[\]]*[\"“”„][^\[\]]*[\"“”]\s*+\]$")
+NEXT_MARKER = re.compile(rf"{CITATION.pattern}|{SUM.pattern}", re.DOTALL)
 UNDECIDED = re.compile(rf"\[[\s0-9.,:+*/×÷()$€£₹%={DASHES}-]*+\]?")
 OPERATOR = re.compile(rf"[+*/×÷{DASHES}-]")
 
@@ -383,13 +385,21 @@ SENTENCE_END = re.compile(r"[.!?][\"'”’)\]*_]*$")
 # ponytail: "He joined Acme Inc. The company grew" stays one sentence, which only makes the
 # "no source" mark miss the first half. Look at the next word if that matters.
 ABBREVIATION = re.compile(
-    r"(?:^|[\s(])(?:Inc|Corp|Co|Ltd|vs|approx|Mr|Mrs|Ms|Dr|St|Jr|Sr|[A-Za-z](?:\.[A-Za-z])*)\.$"
+    r"(?:^|[\s(])(?:Inc|Corp|Co|Ltd|Mr|Mrs|Ms|Dr|Prof|St|Jr|Sr|Rs|Ph\.D"
+    r"|(?i:vs|approx|cf|al|incl|excl)|[A-Za-z](?:\.[A-Za-z])*)\.$"
 )
-BEFORE_DIGIT = re.compile(rf"(?:^|[\s(])(?:Nos?|Fig|Sept|{MONTHS})\.$")
+# these may also end a sentence, which a capital letter then shows
+BEFORE_DIGIT_OR_LOWER = re.compile(
+    rf"(?:^|[\s(])(?:Figs?|Sept|{MONTHS}|(?i:nos?|etc|est|dept|plc))\.$"
+)
 LIST_NUMBER = re.compile(r"^\s*[0-9]{1,2}[.)]\s")
 PASSAGE_NUMBERS = re.compile(rf"\[\s*+[0-9]{{1,2}}(?:[\s,{DASHES}-]++[0-9]{{1,2}})*+\s*+\]")
 YES_OR_NO = re.compile(r"\W*(?:yes|no)\W*", re.IGNORECASE)
-DECLINED = re.compile(r"\W*the documents do(?:n't| not) say\b[^,;:]*", re.IGNORECASE)
+DECLINED = re.compile(
+    r"\W*the documents do(?:n't| not) say\b"
+    r"(?:(?!\b(?:but|however|although|though|yet|still)\b)[^,;:])*",
+    re.IGNORECASE,
+)
 
 
 class Checker:
@@ -414,6 +424,7 @@ class Checker:
         self.citation_numbers: dict[tuple, int] = {}
         self.events: list[dict] = []
         self.marker = ""  # from an open bracket on, until it is clear what it is
+        self.possible_end = 0  # of a marker that a quotation in brackets may have ended
         self.skipping = False  # the rest of a marker that got too long
         self.space = ""  # whitespace waits, because the space before a marker isn't shown
         self.sentences = self.declined = 0
@@ -427,6 +438,8 @@ class Checker:
 
     def finish(self) -> list[dict]:
         self.events = []
+        while self.possible_end:
+            self._end_marker_early()
         self._end_sentence()
         declined = 0 < self.sentences == self.declined
         self.events.append({"type": "done", "declined": declined})
@@ -460,10 +473,20 @@ class Checker:
         if citation := CITATION.match(marker):
             # A "]" inside the quote doesn't end the marker. Something after the quote is ignored.
             rest = citation[2][:-1]
+            all_closed = len(re.findall('["“”]', rest)) % 2 == 1
             complete = closed and (
                 rest.rstrip().endswith(('"', "”", "“"))
-                or (len(re.findall('["“”]', rest)) % 2 and marker.count("[") == marker.count("]"))
+                or (all_closed and marker.count("[") == marker.count("]"))
             )
+            if complete and not all_closed and QUOTATION_IN_BRACKETS.search(citation[2]):
+                # [1 "The label [“net”] may go on, or the model forgot the end
+                self.possible_end = self.possible_end or len(marker)
+                complete = False
+            if self.possible_end and (
+                len(marker) > MAX_MARKER or NEXT_MARKER.search(marker, self.possible_end)
+            ):
+                self._end_marker_early()
+                return
         elif SUM.match(marker):
             complete = closed
         elif UNDECIDED.fullmatch(marker) and (not closed or self._check_sum(marker[1:-1].strip())):
@@ -487,20 +510,39 @@ class Checker:
             return
 
         if complete or len(marker) > MAX_MARKER:
-            self.marker = ""
+            self.marker, self.possible_end = "", 0
             self.space_before_marker += self.space or " "
             self.space = ""
             if len(marker) > MAX_MARKER:
                 self.skipping = not closed
             elif citation:
-                self._cite(int(citation[1]), re.split('["“”][^"“”]*$', citation[2])[0])
+                self._cite(citation)
             elif SUM.match(marker):
                 expression = marker[1:-1].strip().removeprefix("=").strip()
                 if not self._check_sum(expression):
                     self.open_sums.append(expression)  # its quotes may still follow
 
-    def _cite(self, passage: int, quote: str) -> None:
-        pieces = split_quote(quote)
+    def _end_marker_early(self) -> None:
+        marker, end = self.marker, self.possible_end
+        self.marker, self.possible_end = "", 0
+        self.space_before_marker += self.space or " "
+        self.space = ""
+        self._cite(CITATION.match(marker[:end]))
+        for c in marker[end:]:
+            self._take(c)
+
+    def _end_marker_early(self) -> None:
+        marker, end = self.marker, self.possible_end
+        self.marker, self.possible_end = "", 0
+        self.space_before_marker += self.space or " "
+        self.space = ""
+        self._cite(CITATION.match(marker[:end]))
+        for c in marker[end:]:
+            self._take(c)
+
+    def _cite(self, citation: re.Match) -> None:
+        passage = int(citation[1])
+        pieces = split_quote(re.split('["“”][^"“”]*$', citation[2])[0])
         hit = self.hits[passage - 1] if 0 < passage <= len(self.hits) else None
         found = hit is not None and locate(pieces, hit.text) is not None
         if found:
@@ -576,15 +618,15 @@ class Checker:
             return False
         if "\n" in self.space or (self.sentence_over and c not in ".,;:!?)%"):
             return True
-        if not (self.space or self.space_before_marker) or c.islower() or c in ".,;:!?)%":
+        if not (self.space or self.space_before_marker) or c in ".,;:!?)%":
             return False
-        if "\n" in self.space_before_marker:
+        if "\n" in self.space_before_marker and not c.islower():
             return True
         end = self.sentence[-20:]
         return bool(
             SENTENCE_END.search(end)
             and not ABBREVIATION.search(end)
-            and not (c.isdigit() and BEFORE_DIGIT.search(end))
+            and not ((c.isdigit() or c.islower()) and BEFORE_DIGIT_OR_LOWER.search(end))
             and not LIST_NUMBER.fullmatch(self.sentence + " ")
         )
 
