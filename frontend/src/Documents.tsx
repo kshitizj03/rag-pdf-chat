@@ -26,6 +26,7 @@ type Props = {
   questions: number;
   /** A change asks for the list again. */
   gone: number;
+  onDeleted: (id: string) => void;
 };
 
 export function Documents(props: Props) {
@@ -174,6 +175,7 @@ export function Documents(props: Props) {
       deleteButton.current = button;
       run(`Deleting ${filename}`, async () => {
         await deleteDocument(id);
+        props.onDeleted(id);
         onDocuments((list) => (list ?? []).filter((item) => item.id !== id));
         setAnnouncement(`Deleted ${filename}`);
       });
@@ -296,8 +298,8 @@ export function Documents(props: Props) {
         {!hidden && problem}
         <p id="upload-notice" className="max-w-[36rem] text-sm text-soft">
           Or drop one anywhere on this page, up to {MAX_MB} MB. Use public documents only: passages
-          are sent to Cloudflare to be processed. Files are deleted after 24 hours, or at once when
-          you delete them.
+          are sent to Cloudflare to be processed. Files are deleted from our database after 24
+          hours, or at once when you delete them. Your browser may keep page images for up to a day.
         </p>
       </div>
     </section>

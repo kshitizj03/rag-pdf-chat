@@ -9,6 +9,7 @@ vi.mock("./api", async (original) => ({
   ...(await original<typeof api>()),
   listDocuments: vi.fn(),
   uploadDocument: vi.fn(),
+  deleteDocument: vi.fn(),
   ask: vi.fn(),
   pageImage: vi.fn(),
   boxes: vi.fn(),
@@ -343,4 +344,27 @@ test("on a small screen the source is a dialog, and closing it returns the focus
   act(() => dialog.close());
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(document.activeElement).toBe(citation(1));
+});
+
+test("closes the source when its document is deleted", async () => {
+  vi.spyOn(window, "confirm").mockReturnValue(true);
+  await start();
+  await click(1);
+  expect(image()).not.toBeNull();
+  vi.mocked(api.listDocuments).mockResolvedValue([]);
+  fireEvent.click(screen.getByRole("button", { name: "Delete a.pdf" }));
+  await act(async () => {});
+  expect(image()).toBeNull();
+  expect(screen.queryByRole("heading", { name: "Page 39" })).toBeNull();
+  expect(revoke).toHaveBeenCalledWith("blob:39");
+});
+
+test("says how long to wait when the page limit is reached", async () => {
+  const refusal = "You have reached your daily limit. Try again tomorrow.";
+  pageImage.mockRejectedValue(new api.ApiError(429, refusal));
+  await start();
+  await click(1);
+  screen.getByText(refusal);
+  // asking again today can't work
+  expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
 });

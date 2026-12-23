@@ -193,3 +193,29 @@ test("stopping before the answer starts is not an error of the server", async ()
   const answer = ask({ question: "q", history: [], documentIds: null, signal: stop.signal });
   await expect(answer.next()).rejects.toMatchObject({ name: "AbortError" });
 });
+
+test("two tabs create one visitor", async () => {
+  // one lock for both, as the browser has: each holder starts when the one before is done
+  let last: Promise<unknown> = Promise.resolve();
+  const request = (_: string, hold: () => Promise<unknown>) => {
+    const mine = last.then(hold);
+    last = mine.catch(() => {});
+    return mine;
+  };
+  vi.stubGlobal("navigator", { locks: { request } });
+  vi.resetModules();
+  const one = await import("./api");
+  vi.resetModules();
+  const two = await import("./api");
+
+  serve(() => json([]));
+  await Promise.all([one.listDocuments(), two.listDocuments()]);
+  expect(visitorsMade()).toBe(1);
+
+  // both learn that the token is unknown
+  calls = [];
+  localStorage.setItem("visitor-token", "old");
+  serve((token) => (token === "Bearer old" ? unauthorized() : json([])));
+  await Promise.all([one.listDocuments(), two.listDocuments()]);
+  expect(visitorsMade()).toBe(1);
+});

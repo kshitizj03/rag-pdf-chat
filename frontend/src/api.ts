@@ -96,12 +96,10 @@ function post(body: unknown): RequestInit {
 }
 
 async function request(path: string, init: RequestInit = {}): Promise<Response> {
-  let token = storedToken() ?? (await newToken());
+  let token = storedToken() ?? (await newToken(null));
   let response = await send(path, init, token);
   if (response.status === 401) {
-    const current = storedToken();
-    // another request may have replaced the token in the meantime
-    token = current && current !== token ? current : await newToken();
+    token = await newToken(token);
     response = await send(path, init, token);
   }
   return accepted(response);
@@ -127,18 +125,26 @@ function store(token: string) {
 
 let creating: Promise<string> | undefined;
 
-/** Requests at the same time share one, or an upload could belong to a token that is lost. */
-function newToken(): Promise<string> {
-  creating ??= send("/api/visitors", { method: "POST" })
-    .then(accepted)
-    .then((response) => response.json())
-    .then(({ token }: { token: string }) => {
-      store(token);
-      return token;
-    })
-    .finally(() => {
+/**
+ * A token in place of `unknown`. Requests at the same time, in this tab or another, share one, or an
+ * upload could belong to a token that is lost.
+ */
+function newToken(unknown: string | null): Promise<string> {
+  const create = async () => {
+    // another request or tab may have stored one in the meantime
+    const current = storedToken();
+    if (current && current !== unknown) return current;
+    const response = await accepted(await send("/api/visitors", { method: "POST" }));
+    const { token }: { token: string } = await response.json();
+    store(token);
+    return token;
+  };
+  // not in every browser, and not on a page served over plain http
+  creating ??= (navigator.locks ? navigator.locks.request("visitor", create) : create()).finally(
+    () => {
       creating = undefined;
-    });
+    },
+  );
   return creating;
 }
 
