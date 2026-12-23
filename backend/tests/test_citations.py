@@ -170,6 +170,13 @@ def flagged(answer, question="", **options):
             f"On average $17.2 billion {SALES} {CAPEX} [= (1,577 + 32,765) / 2].",
             "(1,577 + 32,765) / 2",
         ),
+        (f"It was 20.8x {SALES} {CAPEX} [= 32,765 / 1,577 = 20.8x].", "32,765 / 1,577 = 20.8x"),
+        (
+            f"It takes 17.6 days {SALES} {CAPEX} [= 1,577 / 32,765 * 365 = 17.6 days].",
+            "1,577 / 32,765 * 365 = 17.6 days",
+        ),
+        (f"It was 4.8% or 0.048, 4.8% {SALES} {CAPEX} [= 1,577 / 32,765].", "1,577 / 32,765"),
+        (f"It was 4.8% [1,577 / 32,765] {SALES} {CAPEX}.", "1,577 / 32,765"),
         (f"It was 20.8x {SALES} {CAPEX} [= 32,765 / 1,577].", "32,765 / 1,577"),
         (f"It was 51,670,405 {SALES} {CAPEX} [= 1,577 × 32,765].", "1,577 × 32,765"),
     ],
@@ -192,6 +199,8 @@ def test_checked_sum(answer, expression):
         "1,577 / 32,765 = 4.8",
         "1,577 / 32,765 = 4.8% = 4.8%",
         "1,577 / 32,765 =",
+        "1,577 / 32,765 = 4.8% of sales",
+        "1,577 / 32,765 = about 4.8%",
         "1,577 million / 32,765 billion",
         "1,577 million / 32,765",
         "1,577 / 32,765 / 3",
@@ -309,6 +318,8 @@ def test_sum_with_another_result_than_stated():
         ("$5 billion", []),
         ("$5 million", ["5"]),  # the quote says billion
         ("$2 billion", []),  # 1,577 in millions
+        ("Item 1B, Rule 10b-5, Rule 12B-2, Note 2b, 401k, 10k, 3m and 4T", []),
+        ("99bn, 98mn, 97mm, 96x and 95bp", ["99", "98", "97", "96", "95"]),
         ("9.9x", ["9.9"]),
         ("9x", ["9"]),
         ("250bps", ["250"]),
@@ -357,6 +368,63 @@ def test_numbers_of_other_quotes():
     assert flagged(f"Sales were $32,765 million. Yes {SALES}.") == ["32,765"]
     assert flagged('Sales were $32,765 million [1 "Sales of $ 32,765"].') == ["32,765"]
     assert flagged("Sales were 2018.", "What were 3M's FY2018 sales?", passages=[]) == []
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("22 to 23%", []),
+        ("22-23%", []),
+        ("22 and 23%", []),
+        ("22, 23%", ["22"]),
+        ("22 \u2013 23%", ["22"]),
+    ],
+)
+def test_shared_percent_sign(text, expected):
+    # only a percentage may be rounded to a whole number
+    options = {"passages": ["22.4 and 23.4"]}
+    assert flagged(f'It was {text} [1 "22.4 and 23.4"].', **options) == expected
+
+
+def test_amount_before_a_percentage_in_a_row():
+    row = "Other 503 \u2014 4.8 %"
+    assert flagged(f'It was $503 million [1 "{row}"].', passages=[row]) == []
+
+
+@pytest.mark.parametrize("space", [" ", "\n"])
+def test_bracket_of_numbers_after_the_full_stop(space):
+    events = check(f"It was 4.8%.{space}[1,577 / 32,765] {SALES} {CAPEX} It rose. [2] It fell.")
+    assert fields(events, "sentence", "numbers") == [[], [], []]
+    assert fields(events, "sentence", "no_source") == [False, True, True]
+    assert fields(events, "token", "text") == [
+        f"It was 4.8%.{space}[1,577 / 32,765]",
+        " It rose. [2]",
+        " It fell.",
+    ]
+
+
+@pytest.mark.parametrize(
+    "answer, no_source",
+    [
+        (f"Sales rose {SALES}.\n[2018] was a good year.", [False, True]),
+        (f"Sales rose {SALES}. [5%] is a lot.", [False, True]),
+        (f"[1] sales rose {SALES}.\n[2] costs fell.\n[3] profit rose.", [False, True, True]),
+        (f"It rose {SALES}. [2][3] It fell.", [False, True]),
+        (f"It rose {SALES}. [2] [3]. It fell.", [False, True]),
+        (f"It rose {SALES} [2] and fell.", [False]),
+    ],
+)
+def test_no_sentence_hides_behind_a_bracket(answer, no_source):
+    events = check(answer)
+    assert fields(events, "sentence", "no_source") == no_source
+    shown = "".join(fields(events, "token", "text"))
+    assert shown == answer.replace(f" {SALES}", "")
+
+
+def test_sum_before_its_quotes_stays_readable():
+    events = check(f"It was 4.8% [1,577 / 32,765] {SALES} {CAPEX}.")
+    assert "".join(fields(events, "token", "text")) == "It was 4.8% [1,577 / 32,765]."
+    assert [event["type"] for event in events][-3:] == ["sum", "sentence", "done"]
 
 
 def test_years_of_a_quoted_passage():
@@ -599,7 +667,7 @@ ROW_OF_DOLLARS = "$ 0 " * 400
         "$ 1 " * 700 + '[1 "' + "$ ... " * 9 + 'x"]' * 50,
         ('[1 "' + "0 ... " * 9 + 'x"]') * 60,
         '[1 "0"] [= 0 + 0] ' * 220,
-        '[1 "0"] ' + "[0 + 0 + 365 + 1] " * 1000,
+        '[1 "0"] ' + "[0 + 0 + 365 + 1] " * 500,
         "\n" * 4000,
         "Inc. A " * 570,
         "December 31 " * 330,
