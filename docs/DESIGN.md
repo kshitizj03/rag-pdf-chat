@@ -1,11 +1,13 @@
-# v2 design
+# Ask and Cite: design
 
-Status: approved 2026-12-22. Numbers marked *target* are not measured yet.
+Status: approved 2026-12-22. Steps 0 to 2 of the [order of work](#order-of-work) are built, the rest is a plan. Numbers
+marked *target* are not measured yet.
 
 ## Intent
 
-Ask questions across company filings (or your own PDFs) and get answers where every claim links to the
-highlighted passage it came from, with published accuracy numbers.
+Ask questions about your PDFs and get answers where every claim links to the highlighted passage it came from, with
+published accuracy numbers. Any PDF with text works. Company filings are the main example and the benchmark, because
+their answers are figures in long documents that anyone can look up.
 
 This is a portfolio project for both software engineering and AI engineering roles. It should show two things
 the author's other projects don't: slow, failure-prone background work done reliably, and search quality that
@@ -83,9 +85,9 @@ On the live site both run in one small container.
 | Embeddings | `bge-small-en-v1.5` (384 dimensions) | Small, open (MIT), and available both as a download and on Cloudflare's free allowance |
 | Reranker | `bge-reranker-base` | Same reasons |
 | Where those two run | On the machine itself (`fastembed`) for local use, tests and the benchmark. On Cloudflare Workers AI for the live site | The benchmark needs no key or quota, and the live app stays small enough for free hosting. A test compares both on the same passages, and no benchmark number is published unless they match |
-| Answer model | Any OpenAI-compatible endpoint. Default: an open model on Cloudflare Workers AI | The base URL, key and model name are settings, so the next model shutdown is a config change |
+| Answer model | Any OpenAI-compatible endpoint. Default: `gemma-4-26b-a4b-it` on Cloudflare Workers AI, without hidden reasoning ([trial](#the-answer-model)) | The base URL, key and model name are settings, so the next model shutdown is a config change |
 | PDF | PyMuPDF (already used) | Reads text, renders pages and finds the box around a quote. It is AGPL-3.0, so this repo stays public and uses AGPL-3.0 as its licence |
-| Frontend | React, Vite, Tailwind (already used) | Rewritten where citations need it |
+| Frontend | React, TypeScript, Vite, Tailwind | Rewritten from v1's. The types describe the events of the answer stream |
 
 ### Data
 
@@ -137,14 +139,15 @@ heading) that is searched and embedded with it but never quoted.
 2. Keyword search: top 30 by Postgres full-text rank. Terms are joined with OR, because Postgres's default for a
    typed question is AND, which matches almost nothing. This ranking is not BM25: it doesn't account for how rare
    a word is.
-3. Merge both lists by reciprocal rank fusion.
-4. Rerank the top 20 and give the model the top 10.
+3. Merge both lists by reciprocal rank fusion and give the model the top 10.
+4. *Not built yet:* rerank the top 20 before taking the 10. The benchmark decides whether it stays.
 
 Every search is limited to documents that are ready and are either shared or owned by this visitor, and optionally to
-the documents picked in the sidebar. This rule lives in one function that all document and passage reads go through.
+the documents ticked on the screen. This rule lives in one function that all document and passage reads go through.
 
 For a follow-up question ("and the year before?"), one short model call first rewrites it into a standalone
-question using the last few messages. First questions skip this call.
+question using the last few messages. First questions skip this call. If it fails, the question is searched as it was typed.
+The browser keeps the conversation and sends those messages along. The server stores none of it.
 
 **A step stays on by default only if the benchmark shows it helps** (exact rule under [Benchmark](#benchmark)) **and
 search stays under 1.5 seconds** (median, one user, on the live site). Steps that fail either test are switched off and
@@ -166,17 +169,19 @@ While streaming, the server holds back each marker until it is complete, then ch
 |---|---|
 | Every piece of the quote is in that passage, word for word and in order, with at most one line of text skipped between pieces. Spacing and typographic differences are ignored, and a number must match a whole number | A numbered citation. Clicking it opens the page with each piece highlighted |
 | A piece is missing | The claim is marked "quote not found" |
-| The sum uses only quoted numbers, and the server gets the same result | Marked "calculated", with the sum shown |
-| A number is in none of the quotes, the question or the passage headers, even after allowing for units ("$8.7 billion" for 8,709 in millions), and isn't a checked sum | Marked "number not in the source" |
+| The sum uses at least two quoted numbers, and the server gets the same result. Results of earlier checked sums and the constants 1, 2, 100 and 365 are allowed too | Marked "calculated", with the sum shown |
+| A number is in none of the quotes so far, the visitor's questions or the passage headers, even after allowing for units ("$8.7 billion" for 8,709 in millions), and isn't a checked sum. A year may also come from the text of a cited passage | Marked "number not in the source" |
 | A factual sentence has no marker | Marked "no source" |
 
 If the documents don't contain the answer, the reply says so and shows no citations.
 
 What this proves is that the quoted words are really in the document. It does not prove that the quote supports the
-claim: reading the wrong year's column would pass, for example. So the benchmark measures that separately, and the site
-says so.
+claim: reading the wrong year's column would pass, for example. This does happen: in the [first real run](#first-run-with-the-real-model)
+one answer gave the fourth quarter's margin for the whole year, with a real quote. So the benchmark measures that separately,
+and the screen says so under every answer.
 
-The page view is an image rendered on demand, with highlight boxes drawn on top. If the words can't be located on the
+The page view is an image rendered on demand, with highlight boxes drawn on top. When the same words stand in several places,
+the pieces that stand closest together win, so that a figure is highlighted with the label of its own row. If the words can't be located on the
 image, the page opens with the quote shown beside it.
 
 A "How this was found" panel shows the passages searched, their rank at each step, and the time each step took.
@@ -184,7 +189,7 @@ A "How this was found" panel shows the passages searched, their rank at each ste
 ### The screen
 
 ```
-┌ Filings ──────────┬ Chat ─────────────────────────┬ Source ──────────────┐
+┌ Documents ────────┬ Chat ─────────────────────────┬ Source ──────────────┐
 │ ☑ 3M 2018 10-K    │ What was 3M's 2018 capex?     │ 3M 2018 10-K · p. 60 │
 │ ☑ Boeing 2022 10-K│                               │ ┌──────────────────┐ │
 │ ☐ my-report.pdf   │ Capex was $1,577 million. [1] │ │ ...              │ │
@@ -194,8 +199,9 @@ A "How this was found" panel shows the passages searched, their rank at each ste
 └───────────────────┴───────────────────────────────┴──────────────────────┘
 ```
 
-On phones, the source opens over the chat and the filings list becomes a drawer. Sample questions show on the empty
-chat. Keyboard use, focus and contrast meet WCAG AA, and markings never rely on colour alone.
+The first source of a finished answer opens by itself. Three columns need about 1100 px. Below that the source opens over the
+chat and the document list becomes a drawer. Sample questions will show on the empty chat once the demo filings are there.
+Keyboard use, focus and contrast meet WCAG AA, and markings never rely on colour alone.
 
 ### API
 
@@ -207,8 +213,21 @@ chat. Keyboard use, focus and contrast meet WCAG AA, and markings never rely on 
 | `DELETE` | `/api/documents/{id}` | own documents only |
 | `GET` | `/api/documents/{id}/pages/{n}.png` | page image, cached by the browser |
 | `POST` | `/api/documents/{id}/pages/{n}/boxes` | where the pieces of a quote are on that page |
-| `POST` | `/api/questions` | event stream: `token`, `citation`, `trace`, then `done` or `error` |
+| `POST` | `/api/questions` | question, earlier messages and picked documents in, event stream out (below) |
 | `GET` | `/api/health` | checks the database, `503` if it doesn't answer within 4 seconds |
+
+The events of an answer, `trace` first and `done` or `error` last:
+
+| Event | Holds |
+|---|---|
+| `trace` | the question as it was searched, the passages found with their rank in both searches, time per step |
+| `token` | a piece of the answer's text |
+| `citation` | number, document, page, the pieces of the quote, and whether they were found |
+| `sum` | a checked calculation |
+| `sentence` | the sentence just sent is complete: whether it lacks a source, and which of its numbers do |
+| `done` or `error` | whether the question was declined, with times, or a plain message with a request ID |
+
+An answer has 120 seconds, then it ends with an `error` event.
 
 ## Safety and limits
 
@@ -218,12 +237,16 @@ chat. Keyboard use, focus and contrast meet WCAG AA, and markings never rely on 
 - **Limits, checked in Postgres** (all are settings): 20 questions and 2 uploads a day per visitor, 40 questions and 4
   uploads a day per IP, and for the whole site 100 model calls and 10 uploads a day. A follow-up question counts as two
   model calls. An IP can also create 50 new visitors a day. That one has no site-wide limit, because a single person could use it
-  up and lock everyone out. When a site-wide limit is hit, or the model provider refuses a request, the demo says so and offers recorded
-  sample answers, labelled as recorded and shipped with the app.
+  up and lock everyone out. When a site-wide limit is hit, or the model provider refuses a request, the screen says so. At launch it
+  will also offer recorded sample answers, labelled as recorded and shipped with the app.
 - **Half-sent uploads:** the first megabyte of an upload stays in memory. So an upload has 120 seconds to arrive, and the live
   site serves fewer than 50 connections at once and answers the others with `503`. Tested in a 512 MB container with 400
   connections that each sent 1 MB and stopped: memory rose from 95 to at most 179 MB, and the API answered normally again after
   2 minutes. Without the two limits the container was killed.
+- **Request sizes:** a question with its history may have 256 KB, and the pieces of a quote 8 KB.
+- **Pages are drawn one at a time**, and each visitor holds one place in the queue, so one visitor's slow file doesn't block the
+  others. A document that fails or runs over time is left alone for 30 seconds, and twice as long after each further failure, up to
+  an hour.
 - **Deletion:** an upload becomes unreachable after 24 hours, or at once when the visitor removes it. An expired file is
   erased by a cleanup job. A visitor not seen for 30 days is forgotten.
 - **Notice next to the upload button:** use public documents only, passages are sent to Cloudflare to be processed, and when
@@ -275,7 +298,7 @@ separates search mistakes from answer mistakes. Measures:
 - **Citations:** share of quotes found, share on a proof page, and, on the same 50 answers, whether the quote supports the claim.
 
 The answering model is the one the live site uses, so the published numbers describe the demo. It is picked by a small trial of the free
-models on the tuning questions. Runs stay inside the daily free allowance, so they save after every question and resume the next
+models on the tuning questions, larger than the [first one](#the-answer-model). Runs stay inside the daily free allowance, so they save after every question and resume the next
 day.
 
 **In CI:** a small search test on PDFs made for this repo, which fails if a proof page drops out of the top 5.
@@ -289,6 +312,7 @@ day.
 | Visitors can't see each other's documents | Test: every document and question route with a second visitor's token |
 | Limits work | Test: request number limit + 1 is refused, including when requests arrive together |
 | Many users at once | Load script with a fake 3-second model at 1, 10 and 50 users: time to first word and total time, v1 against v2. Both run in the same container size, 1 CPU and 2 GB. v2 is also measured at the live host's size, a tenth of a CPU and 512 MB. *Target: 10 simultaneous answers in under 5 seconds, where v1 took 12 seconds for 4* |
+| Quotes are checked and highlighted right | Tests on quotes, table rows, units and sums. In the first real run, 35 highlights were compared with the page by eye |
 | The demo works | After each deploy and once a day: ask one question on the live site and require a checked citation |
 
 Tests run against a real Postgres, with a fake model server and no API keys. CI runs linting, tests and the build on every push.
@@ -362,9 +386,55 @@ Idle memory was 128 to 131 MB (about 43 MB of it page cache), and the peak with 
 `/api/health` answered in 0.24 s (median) and 0.37 s at most while a file was processed. At this rate a 300-page upload
 takes about 2 minutes.
 
-**How far the models go (estimate).** With 10 passages in the prompt, a question costs about 40 to 100 neurons depending on the model, so
-100 to 200 questions a day. Preparing a 300-page upload costs about 400, and one at the limit of 1,000 passages about 940. The
+**The same with questions, 2026-12-23.** The same small container and stand-in models. While each report was processed, a question, a
+page image and its highlight boxes were requested together, again and again:
+
+| Measured | 3M (160 pages) | Coca-Cola (183 pages) |
+|---|---|---|
+| Ready | 76 s | 106 s |
+| First words of an answer, without the real model's time | 0.6 to 1.6 s | 0.6 to 1.6 s |
+| Page image | 1.0 to 2.2 s | 0.9 to 2.1 s |
+| Peak memory, including page cache | 293 MB | 331 MB |
+
+With nothing else going on, the first words took 0.3 to 0.4 s and a page image 0.5 to 0.6 s. The very first image after a start took 5.2 s,
+because the PDF child has to start. There was one round of requests at a time. Many users at once are part of the load test.
+
+**How far the models go.** With 10 passages in the prompt, a question cost 48 neurons in the trial below, so the 100 model calls a day need
+about half of the allowance. The rest is an estimate. Preparing a 300-page upload costs about 400, and one at the limit of 1,000 passages about 940. The
 site-wide limits above are set from this and will be corrected with real measurements before launch.
+
+### The answer model
+
+A trial on 2026-12-23: 14 questions on the two reports above, the same top 10 passages for each model, temperature 0, hidden reasoning off.
+
+| Model on Workers AI | Right | Quotes found word for word | Neurons per question | First words / whole answer (median) |
+|---|---|---|---|---|
+| **gemma-4-26b-a4b-it (chosen)** | 11 of 14 | 31 of 31 | 48 | 0.7 s / 1.9 s |
+| glm-4.7-flash | 12 of 14 | 27 of 28 | 28 | 0.5 s / 1.5 s |
+| gpt-oss-20b | 12 of 14 | 16 of 18 | 87 | 0.7 s / 1.0 s |
+
+Gemma was chosen because all its quotes were exact, and because it declined a question that GLM answered with a wrong subtraction.
+"Right" is a rough comparison on 14 questions: enough to pick a default, not an accuracy figure. Two other models on Cloudflare's price
+list had already been retired and answered `410`, which is why the model is a setting.
+
+### First run with the real model
+
+On 2026-12-23, through the finished app: 18 questions on the two reports, 4 of them follow-ups, and 5 on two short sample documents that aren't
+filings. This was a check that the parts work together. The benchmark measures accuracy.
+
+| Checked | Result |
+|---|---|
+| Quotes found in the document | 40 of 40 |
+| Highlights on the right words, compared with the page by eye (each different quote once) | 35 of 35 |
+| Questions the documents don't answer | 3 of 3 declined |
+| Questions they do answer | 16 of 20 right, 3 declined, 1 wrong |
+| Time | Search about 0.01 s, first words usually 0.6 to 1.0 s, 15 s in the worst case, waiting for the model |
+
+The four misses are left as they are until the benchmark, because tuning on 18 questions could make others worse:
+
+- **Wrong, with a real quote:** 3M's operating margin for 2018 was given as 22.4%, which is the fourth quarter's. The year's was 22.0%.
+- **Page not found (2):** Coca-Cola's number of employees, and a comparison of both companies where all ten passages came from one report.
+- **Calculation not attempted (1):** Coca-Cola's free cash flow, which the report defines but doesn't state.
 
 **Why the models don't run inside the app.** Also tested, with a full CPU and 2 GB: embedding took 0.25 seconds per passage, reranking
 20 passages took 2.3 seconds even with a smaller reranker, and memory reached 482 MB. A tenth of a CPU would be about ten times slower.
@@ -382,10 +452,11 @@ The demo ships with 5 filings from the benchmark's list, already processed, and 
 Each step ends with something that works and is merged. The live link comes third so that it exists early.
 
 0. **Hosting check:** a throwaway deployment that proves the risky parts work on the free plans: PyMuPDF in a child process,
-   streaming, Neon, and embedding, reranking and chat on Workers AI, called from Render. If one fails, this document changes before anything is built on it.
-1. **Foundation:** tag v1, new database, upload, worker, crash tests, CI.
-2. **Ask and cite:** passages, merged search, checked citations, page highlights, the new screen.
+   streaming, Neon, and embedding, reranking and chat on Workers AI, called from Render. Done 2026-12-22.
+1. **Foundation:** tag v1, new database, upload, worker, crash tests, CI. Done 2026-12-22.
+2. **Ask and cite:** passages, merged search, checked citations, page highlights, the new screen. Done 2026-12-23.
 3. **Launch:** limits, load test, deployment, daily check. The project can be shown from here on. Before it goes live:
+   - Five demo filings, sample questions with recorded answers, and a real highlighted page on the start screen.
    - The worker polls rarely when idle and is woken by an upload, so that the database can sleep.
    - Uploads and questions share one daily model budget.
    - Accepted risk: a determined visitor can still keep the database awake.

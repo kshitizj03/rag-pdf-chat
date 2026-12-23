@@ -1,18 +1,52 @@
-# Ask your filings (v2, in progress)
+# Ask and Cite
 
-The goal: ask questions across company filings or your own PDFs, and get answers where every claim links to the
-highlighted passage it came from.
+Ask a question about a PDF and get an answer whose quotes are checked against the document. Click a source and the page
+opens with the quoted words highlighted.
 
-**You can't ask questions yet.** v2 is a rebuild, and only the part underneath exists: getting a PDF safely into the
-database. The plan is in [docs/DESIGN.md](docs/DESIGN.md).
+![An answer about 3M's 2018 annual report, with its sum, next to the page with the quoted row highlighted](docs/screenshot.png)
 
-## What works today
+It works with any PDF that has text. Annual reports are the main example, because their answers are single figures in
+hundreds of pages. This is v2, still in progress: it runs on your machine, and there is no public demo or accuracy
+benchmark yet. The plan and all measurements are in [docs/DESIGN.md](docs/DESIGN.md).
 
-- An API for anonymous visitors to upload, list and delete PDFs, with daily limits (switched off in Docker Compose).
-  Other visitors can't see your uploads, and they expire after 24 hours.
-- A job queue in Postgres and a worker that reads each PDF, splits it into passages that never cross a page, and stores
-  them with their embeddings, showing progress after every 10 pages.
-- PDFs are only opened in a child process with a time limit and a memory limit, and nothing from their text is logged.
+## What is checked, and what isn't
+
+The model must follow every claim with a short quote. The server checks each one while the answer is still streaming:
+
+| Check | If it fails, the screen says |
+|---|---|
+| The quote is in the passage, word for word | "quote not found" |
+| Every number is in a quote, in the question or in a checked sum | "number not in the source" |
+| Every factual sentence has a source | "no source" |
+
+A calculated figure shows its sum, and the server does the sum again.
+
+**A found quote doesn't prove the claim.** In the first run with the real model, all 40 quotes were real, but one
+answer gave the fourth quarter's margin as the whole year's. The highlighted page is there so that you can see this yourself.
+
+## Run it
+
+You need Docker and one free API token. Uploading works without it, answers don't.
+
+1. Get the code:
+
+   ```bash
+   git clone https://github.com/kshitizj03/rag-pdf-chat
+   cd rag-pdf-chat
+   cp .env.example .env
+   ```
+
+2. Fill in `.env`: the account ID of a free [Cloudflare](https://dash.cloudflare.com) account (no payment card needed) and an
+   API token with the "Workers AI" permission. Or set `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL` and `LLM_EXTRA_BODY={}` for
+   another OpenAI-compatible API.
+3. Start it, then open http://localhost:3000 and upload a PDF:
+
+   ```bash
+   docker compose up --build -d
+   ```
+
+The first upload also downloads the embedding model, which runs on your machine. The ten passages found for a question are
+sent to the answer model.
 
 ## A worker can die halfway through
 
@@ -22,65 +56,50 @@ Tried on 3M's 2018 annual report (160 pages) with two workers: the upload return
 killed with `SIGKILL` after 60 pages, the other took over when the 60-second lease ran out, and the document was ready
 117 s after the upload. All 391 passages were identical to those from a fresh read of the PDF.
 
-To run it yourself, this kills real worker processes and compares the result with an undisturbed run:
+This test kills real worker processes and compares the result with an undisturbed run:
 
 ```bash
 docker compose run --rm --build test tests/test_crash.py -v
 ```
 
-Or by hand: start the app as below, upload a PDF of a hundred pages or more, and once `pages_done` is above 0:
+Or by hand: upload a PDF of a hundred pages or more, and once the screen shows a page number:
 
 ```bash
 docker compose kill worker
 docker compose up -d worker
 ```
 
-`pages_done` stays where it was until the dead worker's lease runs out (up to 60 s), then continues from there.
-
-## Run it
-
-You need Docker. Uploads need no API key: embeddings are computed on your machine, and the first upload downloads the model.
-
-```bash
-git clone -b v2 https://github.com/kshitizj03/rag-pdf-chat
-cd rag-pdf-chat
-docker compose up --build -d
-```
-
-Then, once `curl http://localhost:8000/api/health` answers, upload a PDF of your own:
-
-```bash
-TOKEN=$(curl -s -X POST http://localhost:8000/api/visitors | cut -d'"' -f4)
-curl -s -H "Authorization: Bearer $TOKEN" -F file=@report.pdf http://localhost:8000/api/documents
-curl -s -H "Authorization: Bearer $TOKEN" http://localhost:8000/api/documents   # status and pages_done
-```
-
-Questions also need a model that writes the answers. Copy `.env.example` to `.env`, fill in the account id and an API
-token of a free Cloudflare account (or `LLM_BASE_URL`, `LLM_API_KEY` and `LLM_MODEL` for another OpenAI-compatible API), and
-run `docker compose up -d` again.
+The page number stays where it was until the dead worker's lease runs out (up to 60 s), then continues from there.
 
 ## How it is built
 
 ```
-curl ──► FastAPI ──► Postgres (pgvector): PDF, job state, passages, vectors
-                          ▲
-             Worker: claim ─► read 10 pages ─► split ─► embed ─► save ─► next 10
-                        └── PDF child process
+React ──► FastAPI ─► search ─► model ─► check quotes ─► stream
+             │
+             ▼
+          Postgres (pgvector): PDFs, job state, passages, vectors
+             ▲
+          Worker: claim ─► read 10 pages ─► split ─► embed ─► save ─► next 10
 ```
 
-- A worker claims a document with `FOR UPDATE SKIP LOCKED` and holds it under a lease that it keeps renewing.
-- Each batch of passages is saved in one transaction with the progress it stands for, and every write checks the lease,
-  so a worker that was only slow can't write after losing its claim.
-- Python 3.12, FastAPI, psycopg 3 and plain SQL. The embedding model is `bge-small-en-v1.5`, run locally or on
-  Cloudflare Workers AI ([.env.example](.env.example)).
+- **One Postgres** holds the vectors, the keyword index and the job queue. There is no Redis and no separate vector database.
+- **Queue:** a worker claims a document with `FOR UPDATE SKIP LOCKED` and keeps renewing a lease on it. Each batch of passages is
+  saved in one transaction with its progress, and every write checks the lease, so a worker that was only slow can't write
+  after losing its claim.
+- **Search:** vector search and keyword search, merged by reciprocal rank fusion. A passage never crosses a page, so its page
+  number is always right.
+- **PDFs** are only opened in a child process with a time limit and a memory limit. Nothing from their text is logged.
+- **Visitors** have no accounts. A random token keeps their documents apart, and uploads expire after 24 hours.
+- Python 3.12, FastAPI, psycopg 3 and plain SQL. React, TypeScript and Tailwind. The settings are in
+  [backend/app/config.py](backend/app/config.py).
 
-Tests run against a real Postgres with no API keys: `docker compose run --rm --build test`.
+The tests run against a real Postgres with a stand-in for the model, so they need no API key:
 
-## The rest of the repo
+```bash
+docker compose run --rm --build test
+```
 
-- `frontend/` is still v1's screen and does not work with the v2 API.
-- v1, the earlier chat-with-a-PDF app, is on the [`v1`](https://github.com/kshitizj03/rag-pdf-chat/tree/v1) branch
-  (tag `v1.0.0`).
+v1, the earlier chat-with-a-PDF app, is on the [`v1`](https://github.com/kshitizj03/rag-pdf-chat/tree/v1) branch.
 
 ## Licence
 
