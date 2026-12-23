@@ -19,7 +19,6 @@ from pydantic import (
     Field,
     StringConstraints,
     TypeAdapter,
-    ValidationError,
 )
 
 from app.citations import Checker
@@ -33,6 +32,7 @@ from app.visitors import current_visitor, visible_documents
 
 REWRITE_SECONDS = 20  # nobody notices a visitor leaving before the stream starts
 STREAM_SECONDS = 120  # the model has 90 of them, not counting the time a slow visitor takes
+LAST_EVENT_SECONDS = 10  # on top, for the `error` event to reach a visitor who still reads
 MAX_BODY_BYTES = 256 * 1024  # more than the longest valid request
 UNAVAILABLE = "The answer model isn't available right now. Try again later."
 NOT_SET_UP = "No answer model is set up. See the README."
@@ -70,7 +70,10 @@ class _EventStream(StreamingResponse):
         # because a stream that is interrupted while sending is otherwise left to the garbage
         # collector, with its model request open.
         with suppress(TimeoutError):
-            async with aclosing(self.body_iterator), asyncio.timeout(STREAM_SECONDS):
+            async with (
+                aclosing(self.body_iterator),
+                asyncio.timeout(STREAM_SECONDS + LAST_EVENT_SECONDS),
+            ):
                 await super().__call__(scope, receive, send)
 
 
@@ -154,7 +157,8 @@ async def _standalone(body: Ask, settings: Settings) -> str:
         ):
             text = "".join([piece async for piece in pieces])
         return TypeAdapter(Question).validate_python(text)
-    except (ProviderUnavailable, TimeoutError, ValidationError):
+    except Exception as error:  # if the model is really away, the answer says so
+        log.warning("question not rewritten: %s", describe(error))
         return body.question
 
 
@@ -170,6 +174,7 @@ async def _answer(
     request_id = str(uuid4())
     outcome = "stopped early"  # unless something below says otherwise
     usage, times = {}, {}
+    time_is_up = time.monotonic() + STREAM_SECONDS
     try:
         found = [
             {
@@ -186,6 +191,8 @@ async def _answer(
         messages = answer_messages(question, hits)
         async with aclosing(stream_chat(messages, settings, usage=usage)) as pieces:
             async for piece in pieces:
+                if time.monotonic() >= time_is_up:
+                    raise ProviderUnavailable("time limit reached")
                 times.setdefault("first_token", _ms(started))
                 for event in checker.feed(piece):
                     yield _event(**event)
@@ -203,6 +210,8 @@ async def _answer(
         log.error("question %s: %s", request_id, describe(error))
         yield _event("error", detail="Something went wrong on our side.", request_id=request_id)
     finally:
+        if outcome == "stopped early" and time.monotonic() >= time_is_up:
+            outcome += " (time limit reached)"
         # the provider sends the counts, so they could be anything
         tokens = [usage.get(name) for name in ("prompt_tokens", "completion_tokens")]
         times["total"] = _ms(started)

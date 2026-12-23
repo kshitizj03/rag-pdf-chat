@@ -346,14 +346,25 @@ async def test_follow_up_is_rewritten_and_first_question_is_not(
         ("x" * 501, None),
         ("half a pair \ud800", None),
         (ProviderUnavailable("away"), None),
+        (RuntimeError("secret-word: the model answered 404"), None),
         (asyncio.sleep, None),
         (" Which\0 year? \n", "Which year?"),
         ("x" * 500, "x" * 500),
     ],
-    ids=["empty", "blank", "501", "surrogate", "unavailable", "too-slow", "trimmed", "500"],
+    ids=[
+        "empty",
+        "blank",
+        "501",
+        "surrogate",
+        "unavailable",
+        "refused",
+        "too-slow",
+        "trimmed",
+        "500",
+    ],
 )
 async def test_unusable_rewrite_falls_back_to_the_question(
-    make_client, visitor, fake_ai, document, model, monkeypatch, rewrite, used
+    make_client, visitor, fake_ai, document, model, monkeypatch, caplog, rewrite, used
 ):
     monkeypatch.setattr(questions, "REWRITE_SECONDS", 0.2)
     client = await make_client(**using(fake_ai()))
@@ -377,6 +388,8 @@ async def test_unusable_rewrite_falls_back_to_the_question(
     events = parse(response.text)
     assert events[0][1]["question"] == (used or ASK["question"])
     assert events[-1][0] == "done"
+    assert ("question not rewritten: " in caplog.text) == (used is None)
+    assert "secret" not in caplog.text
 
 
 async def test_document_that_expires_during_the_rewrite_is_not_searched(
@@ -457,6 +470,7 @@ async def test_visitor_who_stops_reading(
     """The answer waits for the visitor, and ends when they leave or after STREAM_SECONDS."""
     caplog.set_level(logging.INFO, "app")
     monkeypatch.setattr(questions, "STREAM_SECONDS", 30 if leaves else 3)
+    monkeypatch.setattr(questions, "LAST_EVENT_SECONDS", 0, raising=False)
     url = await serve(**using(fake_ai()))
     headers, _ = await visitor()
     pieces, ended = 0, asyncio.Event()
@@ -495,8 +509,36 @@ async def test_visitor_who_stops_reading(
     finally:
         writer.transport.abort()
     await asyncio.sleep(0.2)
-    assert "stopped early" in caplog.text
+    assert ("stopped early" if leaves else "time limit") in caplog.text
     assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+
+
+async def test_time_limit_is_an_error_for_a_visitor_who_still_reads(
+    make_client, visitor, fake_ai, document, model, monkeypatch, caplog
+):
+    caplog.set_level(logging.INFO, "app")
+    monkeypatch.setattr(questions, "STREAM_SECONDS", 0.5)
+    client = await make_client(**using(fake_ai()))
+    headers, _ = await visitor()
+    closed = False
+
+    async def reply(messages):
+        nonlocal closed
+        try:
+            while True:
+                yield "On and on. "
+                await asyncio.sleep(0.05)
+        finally:
+            closed = True
+
+    model.reply = reply
+    response = await asyncio.wait_for(client.post("/api/questions", headers=headers, json=ASK), 5)
+
+    events = parse(response.text)
+    assert names(events).count("token") > 1
+    assert events[-1][0] == "error" and events[-1][1]["detail"] == UNAVAILABLE
+    assert events[-1][1]["request_id"] in caplog.text and "time limit" in caplog.text
+    assert closed
 
 
 async def test_slow_answers_hold_no_database_connection(serve, visitor, fake_ai, document):
