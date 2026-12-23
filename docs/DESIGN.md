@@ -133,6 +133,10 @@ the worker share that folder, so Compose keeps the 2 seconds.
 The live host stops the container after 15 idle minutes and gives no warning. That is just another crashed worker: when the site wakes,
 the lease has run out and the worker continues from `pages done`.
 
+**Tried on 3M's 2018 annual report** (160 pages): one worker was killed after 60 pages, the other took over when the 60-second lease ran
+out, and the document was ready 117 s after the upload. All its passages were identical to those from a fresh read of the PDF. The test
+`docker compose run --rm --build test tests/test_crash.py -v` kills real worker processes in the same way.
+
 ### Splitting text into passages
 
 A passage never crosses a page, so its page number is always right. Within a page, text is split at paragraph
@@ -398,6 +402,13 @@ continues later. And page images got a daily limit, because they are the other l
 **Not on Vercel, on purpose.** Vercel can pause every project on an account when one goes over its free limits, and other projects live
 on that account. The Render account holds nothing else, so the worst case is that this demo goes to sleep.
 
+**To deploy your own:**
+
+1. Neon: create a database, fix its compute size at 0.25 and copy the direct connection string.
+2. Render: create a free Docker web service with the root directory `backend` and the settings below. Later changes may need a deploy
+   started by hand.
+3. Cloudflare: in `frontend/`, run `npm ci` and `npx wrangler login`, set the three values below, then run `npm run deploy`.
+
 **Settings for the live site: the API and worker on Render**
 
 | Setting | Value |
@@ -433,6 +444,9 @@ name and are kept for a year. All others are checked with the server each time.
 docker build -t ask-and-cite backend
 docker run --rm -v "./filings://filings:ro" -e DATABASE_URL ask-and-cite sh -c "python -m app.demo /filings/*.pdf"
 ```
+
+On your own machine it is
+`docker compose run --rm --build -v "./filings://filings:ro" api sh -c "python -m app.demo /filings/*.pdf"`.
 
 The live worker finds them at once when the service is started again, or at its next poll, after 10 minutes at most while the service is awake. Reading them takes about 5 minutes. To replace a
 report, delete its row, add the new file and restart the API, which may still hold the old one.
