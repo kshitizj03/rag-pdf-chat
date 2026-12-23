@@ -10,6 +10,7 @@ from uuid import UUID
 from pgvector import Vector
 from psycopg_pool import AsyncConnectionPool
 
+from app.logs import describe
 from app.passages import Passage
 
 log = logging.getLogger(__name__)
@@ -32,8 +33,11 @@ def _wake_file() -> Path:
 
 
 def wake() -> None:
-    """Call it once an upload is committed, so that an idle worker need not ask the database."""
-    _wake_file().touch()
+    """Call it after an upload's transaction, so that an idle worker need not ask the database."""
+    try:
+        _wake_file().touch()
+    except OSError as error:  # the upload is stored, and the slow poll will find it
+        log.warning("worker not woken: %s", describe(error))
 
 
 def woken_at() -> float:

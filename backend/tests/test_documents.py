@@ -1,9 +1,11 @@
 import asyncio
+import tempfile
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import psycopg
 import pytest
+from psycopg.pq import TransactionStatus
 from starlette.datastructures import UploadFile
 
 from app import documents
@@ -67,6 +69,38 @@ async def test_upload_wakes_the_worker_once_it_is_committed(
     assert seen == []
     await upload(client, headers)
     assert seen == [(1,)]
+
+
+async def test_upload_whose_commit_was_not_confirmed_wakes_the_worker(
+    client, visitor, pool, monkeypatch
+):
+    woken = []
+    monkeypatch.setattr(documents, "wake", lambda: woken.append(1))
+    headers, _ = await visitor()
+    leave = psycopg.AsyncTransaction.__aexit__
+
+    async def lose_the_connection(transaction, *exc):
+        await leave(transaction, *exc)
+        if transaction.connection.info.transaction_status == TransactionStatus.IDLE:
+            raise psycopg.OperationalError("connection lost")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(psycopg.AsyncTransaction, "__aexit__", lose_the_connection)
+        response = await upload(client, headers)
+
+    assert response.status_code == 500
+    assert await count(pool, "documents") == 1 and woken
+
+
+async def test_upload_is_accepted_when_the_worker_cannot_be_woken(
+    client, visitor, pool, monkeypatch, tmp_path, caplog
+):
+    headers, _ = await visitor()
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "gone"))
+
+    assert (await upload(client, headers)).status_code == 202
+
+    assert "worker not woken: FileNotFoundError" in caplog.text
 
 
 async def test_list_has_shared_first_then_newest_and_only_what_is_visible(
