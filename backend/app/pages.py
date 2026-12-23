@@ -15,12 +15,14 @@ from psycopg_pool import AsyncConnectionPool
 from pydantic import BaseModel, Field, field_validator
 
 from app.citations import MAX_PIECES, MAX_QUOTE, locate
+from app.limits import client_ip, record
 from app.pdf import BadPdf, PdfReader, PdfTimeout
 from app.visitors import current_visitor, visible_documents
 
-MAX_FILES = 5
-# a cached file is removed this long after it was fetched: the document may have expired
-FILE_SECONDS = 600
+MAX_FILES = 20
+# a cached file is removed this long after it was fetched. Long, so that it is rarely sent by the
+# database again. It can't be seen longer: every request checks that first, and deleting removes it
+FILE_SECONDS = 6 * 3600
 # a document that hung or broke the reader is left alone this long, twice as long after each
 # further failure. Short at first, because the file may not have been the cause
 FAILED_SECONDS = 30
@@ -199,6 +201,19 @@ async def _read(
     pool = request.app.state.pool
     async with pool.connection() as conn:
         visible = await visible_documents(conn, visitor_id, only=[document_id])
+        # counted before the page is drawn: a refused request must not cost the work
+        if visible and operation == "page_png":
+            settings = request.app.state.settings
+            await record(
+                conn,
+                "page",
+                visitor_id,
+                client_ip(request, settings),
+                settings.pages_per_visitor,
+                settings.pages_per_ip,
+                settings.pages_per_day,
+                salt=settings.ip_salt,
+            )
     if not visible:  # also when the file is still cached
         raise HTTPException(404, "No such page.")
 

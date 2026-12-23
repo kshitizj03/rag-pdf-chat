@@ -25,6 +25,10 @@ class Settings(BaseSettings):
     questions_per_visitor: int = 20
     questions_per_ip: int = 40
     model_calls_per_day: int = 100  # the whole site, a follow-up question takes two
+    # page images, which are most of what leaves the site. A cached one in the browser isn't counted
+    pages_per_visitor: int = 100
+    pages_per_ip: int = 120  # so that one person can't use up everyone's
+    pages_per_day: int = 250
     lease_seconds: int = 60
     max_attempts: int = 3
     pages_per_batch: int = 10

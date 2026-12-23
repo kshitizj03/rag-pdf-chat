@@ -15,6 +15,7 @@ import uvicorn
 
 from app.passages import split_page
 from tests.pdfs import ink, make_hanging_pdf, make_page, make_pdf
+from tests.test_documents import count
 
 PDF = make_pdf(["one", "two", "three"])
 
@@ -190,7 +191,10 @@ async def test_twenty_requests_for_more_documents_than_are_kept(client, visitor,
     assert [r.status_code for r in responses] == [200] * 20
 
 
-async def test_five_files_are_kept_where_only_the_app_can_read(client, visitor, store):
+async def test_five_files_are_kept_where_only_the_app_can_read(client, visitor, store, monkeypatch):
+    from app import pages
+
+    monkeypatch.setattr(pages, "MAX_FILES", 5)
     headers, me = await visitor()
     documents = [await store(me) for _ in range(7)]
     for document_id in documents[:5] + [documents[0]] + documents[5:]:
@@ -424,6 +428,47 @@ async def test_file_is_removed_after_a_while(client, visitor, store, monkeypatch
     assert list(pages_of(client)._folder.iterdir()) == []
     assert (await client.get(url(document_id), headers=headers)).status_code == 200
     assert len(file_reads) == 2
+
+
+async def test_cached_files_stay_while_the_document_does(
+    client, visitor, store, monkeypatch, file_reads
+):
+    headers, me = await visitor()
+    document_id = await store(me)
+    assert (await client.get(url(document_id), headers=headers)).status_code == 200
+
+    loop = asyncio.get_running_loop()
+    now = loop.time
+    monkeypatch.setattr(loop, "time", lambda: now() + 11 * 60)
+    await asyncio.sleep(0.1)  # a timer that is due by now runs
+
+    assert (await client.get(url(document_id, 2), headers=headers)).status_code == 200
+    assert len(file_reads) == 1
+    await client.delete(f"/api/documents/{document_id}", headers=headers)
+    assert list(pages_of(client)._folder.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    "setting,word",
+    [("pages_per_visitor", "You have"), ("pages_per_ip", "network"), ("pages_per_day", "demo")],
+)
+async def test_page_images_have_a_daily_limit(
+    client, visitor, store, pool, file_reads, setting, word
+):
+    setattr(client._transport.app.state.settings, setting, 2)
+    headers, me = await visitor()
+    document_id = await store(me, passages=["one"])
+    other = await store(me)
+    missing = await client.get(url(uuid4()), headers=headers)  # not counted: nothing is drawn
+    drawn = [await client.get(url(document_id), headers=headers) for _ in range(2)]
+
+    refused = await client.get(url(other), headers=headers)
+
+    assert [r.status_code for r in [missing, *drawn, refused]] == [404, 200, 200, 429]
+    assert word in refused.json()["detail"]
+    assert len(file_reads) == 1  # refused before any work on the page
+    assert await boxes(client, headers, document_id, "one")  # not counted, and still given
+    assert await count(pool, "usage_events WHERE kind = 'page'") == 2
 
 
 async def test_file_deleted_while_it_is_fetched(client, visitor, store, monkeypatch):
