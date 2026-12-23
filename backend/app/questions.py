@@ -109,6 +109,8 @@ async def ask(request: Request, body: Ask, visitor_id: int = Depends(current_vis
     async with pool.connection() as conn:
         # asked again: one may have been deleted or have expired by now
         visible = await visible_documents(conn, visitor_id, only=ready, ready_only=True)
+        if not visible:
+            raise HTTPException(404, "No such document.")
         hits = await search(conn, visible, question, vector)
     ms = {
         "rewrite": _ms(rewriting, embedding) if body.history else 0,
