@@ -25,25 +25,42 @@ SAME = {
     **dict.fromkeys(DASHES, "-"),
     **dict.fromkeys("\u00ad\u200b\u200c\u200d\u2060\ufeff", ""),  # invisible
 }
+LINE_HYPHEN = "\u00ad"  # in a plain text: the hyphen of a word that a line's end may have broken
+BROKEN_WORD = re.compile(r"(?<=[^\W\d_])[-\u2010\u2011\u00ad](?=[^\S\n]*+\n\s*+[^\W\d_])")
+
+
+def _in_word(c: str) -> bool:
+    return unicodedata.category(c)[0] in "LMN"  # letters, their accents and numbers
 
 
 def _plain(text: str) -> tuple[str, list[int], list[int]]:
     """The text without whitespace and typographic differences, with each character's original
-    position and line. One space stays between two digits, so that the cells of a table row
-    don't join into a number."""
+    position and line. One space stays where it separates words or numbers: "now here" isn't
+    "nowhere", and the cells of a table row don't join into a number."""
     chars, at, lines, line, space = [], [], [], 0, False
+    line_hyphens = {m.start() for m in BROKEN_WORD.finditer(text)}
     for position, original in enumerate(text):
         line += original == "\n"
-        for c in unicodedata.normalize("NFKC", SAME.get(original, original)).casefold():
+        if position in line_hyphens:
+            plain = LINE_HYPHEN
+        else:
+            plain = unicodedata.normalize("NFKD", SAME.get(original, original)).casefold()
+            if not original.isdecimal() and any(c.isdecimal() for c in plain):
+                plain = original  # x² isn't x2, and ½ doesn't contain a 1
+        for c in plain:
             if c.isspace():
                 space = True
                 continue
-            if space and c.isdigit() and chars and chars[-1].isdigit():
-                chars.append(" ")
-                at.append(position - 1)
-                lines.append(line)
+            if space and chars and _in_word(c):
+                before = chars[-1]
+                if _in_word(before) or (
+                    c.isdigit() and before in ".," and chars[-2:-1] and chars[-2].isdigit()
+                ):
+                    chars.append(" ")
+                    at.append(position - 1)
+                    lines.append(line)
             space = False
-            chars.append(SAME.get(c, c))
+            chars.append(SAME.get(c, c) if c != LINE_HYPHEN else c)
             at.append(position)
             lines.append(line)
     return "".join(chars), at, lines
@@ -52,18 +69,31 @@ def _plain(text: str) -> tuple[str, list[int], list[int]]:
 _plain_cached = lru_cache(maxsize=16)(_plain)  # an answer quotes the same few passages repeatedly
 
 
-def _cuts(text: str, position: int) -> bool:
-    """Whether a word or a number continues across this position."""
-    if not 0 < position < len(text):
+def _cuts(body: str, at: list[int], i: int) -> bool:
+    """Whether a word, a number or one original character continues across this place."""
+    if not 0 < i < len(body):
         return False
-    before, after = text[position - 1], text[position]
-    if before.isalnum() and after.isalnum():
+    before, after = body[i - 1], body[i]
+    if at[i - 1] == at[i] or LINE_HYPHEN in (before, after):
+        return True
+    if _in_word(before) and _in_word(after):
         return True
     if after in ".,":
-        return before.isdigit() and text[position + 1 : position + 2].isdigit()
-    return (
-        before in ".," and after.isdigit() and text[max(position - 2, 0) : position - 1].isdigit()
-    )
+        return before.isdigit() and body[i + 1 : i + 2].isdigit()
+    return before in ".," and after.isdigit() and body[max(i - 2, 0) : i - 1].isdigit()
+
+
+def _pattern(piece: str) -> re.Pattern:
+    """Finds a plain piece, with or without the hyphen where a line breaks a word."""
+    parts = []
+    for i, c in enumerate(piece):
+        if c in ("-", LINE_HYPHEN):
+            parts.append(f"[-{LINE_HYPHEN}]")
+        else:
+            if i and c.isalpha() and piece[i - 1].isalpha():
+                parts.append(f"{LINE_HYPHEN}?")
+            parts.append(re.escape(c))
+    return re.compile("".join(parts))
 
 
 def split_quote(quote: str) -> list[str]:
@@ -97,13 +127,14 @@ def _locate(
     following, found = None, []
     for piece in reversed(wanted):
         places = []
-        start = body.find(piece)
-        while start >= 0:
-            end = start + len(piece)
-            first, last = at[start], at[end - 1] + 1
-            if not _cuts(text, first) and not _cuts(text, last):
+        pattern = _pattern(piece)
+        match = pattern.search(body)
+        while match:
+            start, end = match.span()
+            if not _cuts(body, at, start) and not _cuts(body, at, end):
+                span = (at[start], at[end - 1] + 1)
                 if following is None:
-                    places.append((start, (first, last), None, end))
+                    places.append((start, span, None, end, end))
                 else:
                     i = bisect_left(following, end, key=lambda place: place[0])
                     if i == len(following):
@@ -111,8 +142,8 @@ def _locate(
                     skipped = lines[following[i][0]] - lines[end - 1] - 1
                     if max_skipped_lines is None or skipped <= max_skipped_lines:
                         # the earliest place that follows also leads to the earliest end
-                        places.append((start, (first, last), following[i], following[i][3]))
-            start = body.find(piece, start + 1)
+                        places.append((start, span, following[i], following[i][3], end))
+            match = pattern.search(body, start + 1)
         if not places:
             return None
         following = places
@@ -122,28 +153,27 @@ def _locate(
     chain = [min(following, key=lambda place: place[3] - place[0])]
     while chain[-1][2]:
         chain.append(chain[-1][2])
-    _move_later(chain, found, [len(piece) for piece in wanted], lines, max_skipped_lines)
+    _move_later(chain, found, lines, max_skipped_lines)
     return [place[1] for place in chain]
 
 
-def _move_later(chain, found, sizes, lines, max_skipped_lines) -> None:
+def _move_later(chain, found, lines, max_skipped_lines) -> None:
     """Move each piece between the first and the last as near to the one after it as it can be."""
     # first the places that can be reached from the first piece, so that none moves out of reach
     reachable = [chain[:1]]
     for k in range(1, len(chain) - 1):
-        before, size, places, i = reachable[-1], sizes[k - 1], [], 0
+        before, places, i = reachable[-1], [], 0
         for place in found[k]:
-            while i < len(before) and before[i][0] + size <= place[0]:
+            while i < len(before) and before[i][4] <= place[0]:
                 i += 1
             if i and (
                 max_skipped_lines is None
-                or lines[place[0]] - lines[before[i - 1][0] + size - 1] - 1 <= max_skipped_lines
+                or lines[place[0]] - lines[before[i - 1][4] - 1] - 1 <= max_skipped_lines
             ):
                 places.append(place)
         reachable.append(places)
     for k in range(len(chain) - 2, 0, -1):
-        last_start = chain[k + 1][0] - sizes[k]
-        i = bisect_right(reachable[k], last_start, key=lambda place: place[0])
+        i = bisect_right(reachable[k], chain[k + 1][0], key=lambda place: place[4])
         chain[k] = reachable[k][i - 1]
 
 
