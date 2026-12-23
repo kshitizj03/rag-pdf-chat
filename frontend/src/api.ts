@@ -61,11 +61,12 @@ export async function pageImage(
 export async function boxes(
   id: string,
   page: number,
+  passage: number,
   pieces: string[],
   signal: AbortSignal,
 ): Promise<Box[]> {
   const path = `/api/documents/${id}/pages/${page}/boxes`;
-  const response = await request(path, { ...post({ pieces }), signal });
+  const response = await request(path, { ...post({ passage, pieces }), signal });
   return (await response.json()).boxes;
 }
 

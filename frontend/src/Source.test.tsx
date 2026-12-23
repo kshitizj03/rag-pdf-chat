@@ -21,6 +21,7 @@ const FIRST: Citation = {
   document_id: "d1",
   filename: "a.pdf",
   page: 39,
+  passage: 0,
   pieces: ["Net sales", "$ 32,765"],
   found: true,
 };
@@ -102,13 +103,13 @@ test("highlights every piece at its place and scrolls to the first", async () =>
   screen.getByText("Net sales ... $ 32,765");
 });
 
-test("words that can't be located leave the page with the quote beside it", async () => {
+test("words without a certain place leave the page with the quote beside it", async () => {
   boxes.mockResolvedValue([]);
   await start();
   await click(1);
   expect(image()).not.toBeNull();
   screen.getByText("Net sales ... $ 32,765");
-  screen.getByText("These words couldn't be located on the image of this page.");
+  screen.getByText("The exact place of these words on this page couldn't be found.");
 });
 
 test("the page still opens if asking for the places fails, and they can be asked for again", async () => {
@@ -117,7 +118,7 @@ test("the page still opens if asking for the places fails, and they can be asked
   await click(1);
   expect(image()).not.toBeNull();
   screen.getByText("The highlights couldn't be loaded.");
-  expect(screen.queryByText(/couldn't be located/)).toBeNull();
+  expect(screen.queryByText(/couldn't be found/)).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Try again" }));
   await act(async () => {});
   fireEvent.load(image() as HTMLElement);
@@ -163,7 +164,7 @@ test("requests of a citation that is replaced or closed are aborted", async () =
   await click(1);
   const signals = () => [
     ...pageImage.mock.calls.map(([, , init]) => init?.signal?.aborted),
-    ...boxes.mock.calls.map(([, , , signal]) => signal?.aborted),
+    ...boxes.mock.calls.map(([, , , , signal]) => signal?.aborted),
   ];
   expect(signals()).toEqual([false, false]);
   await click(2);

@@ -14,7 +14,7 @@ type Page = {
   image?: string;
   /** The image has a size, so that highlights can be placed on it. */
   loaded?: boolean;
-  /** Unknown until the server has answered, and empty if it can't locate the words. */
+  /** Unknown until the server has answered, and empty if it can't tell where the words are. */
   highlights?: Box[];
   highlightsFailed?: boolean;
   error?: { text: string; final: boolean };
@@ -38,7 +38,7 @@ export function Source({ opened, wide, onOpen, onClose, onPlace }: Props) {
 
   useEffect(() => {
     setPage({});
-    const { document_id, page, pieces, found } = opened?.citation ?? {};
+    const { document_id, page, passage, pieces, found } = opened?.citation ?? {};
     if (!document_id || !page || !pieces) return;
     const loading = new AbortController();
     const { signal } = loading;
@@ -63,8 +63,8 @@ export function Source({ opened, wide, onOpen, onClose, onPlace }: Props) {
       },
       (error) => fail(error, { error: { final: false, text: describe(error) } }),
     );
-    if (found) {
-      boxes(document_id, page, pieces, signal).then(
+    if (found && passage != null) {
+      boxes(document_id, page, passage, pieces, signal).then(
         (highlights) => change({ highlights }),
         (error) => fail(error, { highlightsFailed: true }),
       );
@@ -122,7 +122,7 @@ export function Source({ opened, wide, onOpen, onClose, onPlace }: Props) {
             <p className="mt-2">The passage on this page doesn't contain these words.</p>
           )}
           {!error && highlights?.length === 0 && (
-            <p className="mt-2">These words couldn't be located on the image of this page.</p>
+            <p className="mt-2">The exact place of these words on this page couldn't be found.</p>
           )}
           {!error && highlightsFailed && <p className="mt-2">The highlights couldn't be loaded.</p>}
           {!error && loaded && highlights && highlights.length > 0 && (

@@ -16,6 +16,7 @@ class Hit:
     text: str
     vector_rank: int | None  # None: not among the best of that search
     keyword_rank: int | None
+    position: int  # among the passages of its page, from 0
 
 
 # the best 30 of each search, merged by reciprocal rank fusion
@@ -31,7 +32,7 @@ WITH q AS (
   SELECT id, row_number() OVER (ORDER BY ts_rank(search, words) DESC, id) AS rank
   FROM passages, q WHERE document_id = ANY(%(documents)s) AND search @@ words ORDER BY rank LIMIT 30
 )
-SELECT p.document_id, d.filename, p.page, p.header, p.text, v.rank, k.rank
+SELECT p.document_id, d.filename, p.page, p.header, p.text, v.rank, k.rank, p.position
 FROM passages p JOIN documents d ON d.id = p.document_id
 LEFT JOIN v ON v.id = p.id LEFT JOIN k ON k.id = p.id
 WHERE v.id IS NOT NULL OR k.id IS NOT NULL

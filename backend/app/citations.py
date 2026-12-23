@@ -494,6 +494,7 @@ class Checker:
                 "document_id": str(hit.document_id) if hit else None,
                 "filename": hit.filename if hit else None,
                 "page": hit.page if hit else None,
+                "passage": hit.position if hit else None,
                 "pieces": pieces,
                 "found": found,
             }

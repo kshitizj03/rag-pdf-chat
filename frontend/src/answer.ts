@@ -17,6 +17,8 @@ export type Citation = {
   document_id: string | null;
   filename: string | null;
   page: number | null;
+  /** The number of the quoted passage on its page, from 0. */
+  passage: number | null;
   pieces: string[];
   found: boolean;
 };

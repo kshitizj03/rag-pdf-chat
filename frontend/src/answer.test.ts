@@ -7,6 +7,7 @@ const citation: AnswerEvent = {
   document_id: "d1",
   filename: "a.pdf",
   page: 39,
+  passage: 0,
   pieces: ["Total Company", "$ 1,577"],
   found: true,
 };

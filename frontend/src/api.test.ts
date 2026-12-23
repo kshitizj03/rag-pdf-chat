@@ -157,12 +157,12 @@ test("a page image becomes an object URL", async () => {
 test("boxes are unpacked", async () => {
   serve(() => json({ boxes: [[0, 0, 0.5, 0.1]] }));
   const { signal } = new AbortController();
-  expect(await boxes("d1", 39, ["Total"], signal)).toEqual([[0, 0, 0.5, 0.1]]);
+  expect(await boxes("d1", 39, 2, ["Total"], signal)).toEqual([[0, 0, 0.5, 0.1]]);
   expect(calls[1].init.signal).toBe(signal);
   expect(calls[1]).toMatchObject({
     method: "POST",
     url: `${API}/documents/d1/pages/39/boxes`,
-    body: '{"pieces":["Total"]}',
+    body: '{"passage":2,"pieces":["Total"]}',
   });
 });
 
