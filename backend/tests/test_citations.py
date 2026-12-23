@@ -682,6 +682,17 @@ def test_other_brackets_are_text(text):
         "the cost (incl. tax) and incl. fees",
         "on Dec. the last it rose",
         "3M Inc. reported, as did Acme Ltd. in May",
+        "Boeing (formerly Boeing Airplane Co.) reported it",
+        "In the United States (U.S.) sales rose",
+        "**Apple Inc.** reported it",
+        "In the **U.S.** sales rose",
+        "In the **U.S. Treasury** it rose",
+        'It states that "the borrower shall ... pay all fees"',
+        'The section "Why RAG?" explains it',
+        "The brand (Yahoo!) grew",
+        "Warner Bros. reported it",
+        "Acme Pty. Ltd. and Acme Pty. reported it",
+        "the avg. price, max. length, min. age and resp. the rest",
     ],
 )
 def test_one_sentence(text):
@@ -698,6 +709,9 @@ def test_one_sentence(text):
         "It rose. it fell",
         "It rose! it fell",
         "Is it 3.5? yes",
+        "The company went bankrupt. it reported growth",
+        "It “rose.” it fell",
+        "It reached the max. The rest fell",
         "It sells soap, etc. The rest fell",
         "It was 3.5. It fell",
         "No. It fell",
@@ -710,7 +724,14 @@ def test_two_sentences(text):
 
 @pytest.mark.parametrize(
     "text",
-    ["The documents don't say.", "The documents don’t say.", " The documents do not say"],
+    [
+        "The documents don't say.",
+        "The documents don’t say.",
+        " The documents do not say",
+        "The documents don't say whether John Flannery is still the CEO.",
+        "The documents don't say whether the case is still pending.",
+        "The documents don't say whether the fine has been paid yet.",
+    ],
 )
 def test_declined(text):
     events = check(text, "What was 3M's revenue in 2023?")
@@ -914,6 +935,35 @@ def test_a_negative_result_in_percent_is_shown():
     assert fields(events, "sum", "expression") == ["59.3% - 60.3% = -1%"]
 
 
+def test_a_negative_result_times_100_is_shown():
+    passage = "Margins were 22.4% and 24.1%"
+    answer = f'It fell 1.7 points [1 "{passage}"] [= (22.4% - 24.1%) * 100].'
+    expected = ["(22.4% - 24.1%) * 100 = -1.7%"]
+    assert fields(check(answer, passages=[passage]), "sum", "expression") == expected
+
+
+@pytest.mark.parametrize(
+    "result, sales, second, accepted",
+    [
+        ("$4,862 million", "Sales 32,765", "4,862 / 32,765", True),
+        ("$4,862 million", "Sales 32,765", "4,862 million / 32,765 million", True),
+        ("$4,862 million", "Sales $32,765 million", "4,862 / 32,765", True),
+        ("4,862", "Sales 32,765", "4,862 / 32,765", True),
+        ("$4.862 billion", "Sales 32,765", "4.862 / 32,765", False),
+        ("$4,862 million", "Sales $32,765 billion", "4,862 / 32,765", False),
+        ("$4,862 million", "Sales 32,765", "4,862 + 4,862", False),
+    ],
+)
+def test_a_result_is_used_again(result, sales, second, accepted):
+    passage = f"Operations 6,439 Spending 1,577 {sales}"
+    answer = (
+        f'FCF was {result} [1 "Operations 6,439"] [1 "Spending 1,577"] [= 6,439 - 1,577], '
+        f'or 14.8% of sales, half of 9,724 [1 "{sales}"] [= {second}].'
+    )
+    sums = fields(check(answer, passages=[passage]), "sum", "expression")
+    assert sums == ["6,439 - 1,577", *([second] if accepted else [])]
+
+
 @pytest.mark.parametrize(
     "passage, claim, expression, accepted",
     [
@@ -980,6 +1030,12 @@ def test_growth_uses_one_number_twice():
         # a percentage
         ("22 employees", "The margin was 22%", None, ["22"]),
         ("22 percent", "The margin was 22%", None, []),
+        ("22-percent margin", "The margin was 22%", None, []),
+        ("23-percent margin", "The margin was 22%", None, ["23"]),
+        ("from 24.1 in 2017 to 22.4 percent", "2017 24.1 % 22.4 %", None, []),
+        ("from 24.2 to $24.1 or 24.1 million", "24.1 %", None, ["24.2", "24.1"]),
+        ("44.5%", "a score of 44.5 exact match", None, []),
+        ("44.0% or $44.0", "a score of 44.0 exact match", None, ["44.0"]),
         # the passage's own unit
         ("$8.7 billion", "Assets 8,709", "(in millions) Assets 8,709", []),
         ("$8.7 million", "Assets 8,709", "(in millions) Assets 8,709", ["8.7"]),

@@ -186,9 +186,10 @@ def _move_later(chain, found, lines, max_skipped_lines) -> None:
 
 DIGITS = r"(?>[0-9]{1,3}(?:,[0-9]{2,3})*,[0-9]{3}(?![0-9])|[0-9]+)(?:\.[0-9]++)?+"
 NUMBER = re.compile(
-    r"(?P<name>[^\W\d_](?<![0-9][KMTkmt])[-\u2010\u2011]?)?(?P<currency>[$€£₹]\s*+)?(?<![0-9])(?<![0-9]\.)"
-    rf"(?P<digits>{DIGITS})"
-    r"(?=(?P<gap>\s*+)(?P<unit>%|[^\W\d_]++)?(?P<code>[-\u2010\u2011](?:[A-Z]|[0-9]++(?![^\W_])))?)"
+    r"(?P<name>[^\W\d_](?<![0-9][KMTkmt])[-\u2010\u2011]?)?"
+    rf"(?P<currency>[$€£₹]\s*+)?(?<![0-9])(?<![0-9]\.)(?P<digits>{DIGITS})"
+    r"(?=(?P<gap>[-\u2010\u2011](?=percent)|\s*+)(?P<unit>%|[^\W\d_]++)?"
+    r"(?P<code>[-\u2010\u2011](?:[A-Z]|[0-9]++(?![^\W_])))?)"
 )
 YEAR = re.compile(r"(?:19|20)[0-9]{2}")
 SCALES = {"thousand": 3, "lakh": 5, "million": 6, "crore": 7, "billion": 9, "trillion": 12}
@@ -247,6 +248,7 @@ class Source:
     counts: bool = False
     is_sum: bool = False
     percent_shift: int = 0  # 2 for a ratio, which is a percentage only after times 100
+    guessed: bool = False  # the scale stands only in the answer, for a sum of numbers without one
 
 
 def _read_numbers(text: str) -> Iterator[Number]:
@@ -325,11 +327,17 @@ def _read_passage(text: str) -> list[tuple[Number, Source]]:
     return [(number, _source(number, units)) for number in _numbers(text)]
 
 
+def _has_decimals(value: Decimal) -> bool:
+    return value.as_tuple().exponent != 0  # 44.0 has
+
+
 def _supports(source: Source, number: Number) -> bool:
     """Whether the number is the source's, rounded to the decimals it is written with."""
     if source.percent and not number.percent:
-        return False
-    if source.counts and (number.percent or number.currency):
+        # "from 24.1 in 2017 to 22.4 percent", but not 22 employees
+        bare = number.scale is None and not number.currency
+        return bare and _has_decimals(source.value) and source.value == number.value
+    if source.counts and (number.currency or (number.percent and not _has_decimals(source.value))):
         return False
     value = abs(source.value)  # "it fell by 5"
     decimals = len(number.text.partition(".")[2])
@@ -371,7 +379,7 @@ def _common_units(terms: list[list[Source]]) -> tuple[bool, frozenset[int] | Non
         return True, common
     # a count, a year or a ratio says nothing about the unit of the others
     bare = [
-        [None if q.counts else q.units or None for q in quotes if q.scale is None]
+        [None if q.counts else q.units or None for q in quotes if q.scale is None or q.guessed]
         for quotes in terms
     ]
     if not all(bare):
@@ -471,7 +479,7 @@ def _calculate(expression: str, quoted: Quoted) -> tuple[Source, str] | None:
     elif value < 0:
         # The sentence may say "fell by 5", so the sum shows the sign, with the unit of its numbers
         example = next((n for n in terms if not n.percent), terms[0])
-        size = -value * 100 if example.percent and not is_ratio else -value
+        size = -value * 100 if example.percent and not (is_ratio or in_percent) else -value
         result = f"{size:,.{max(4, 3 - size.adjusted())}f}".rstrip("0").rstrip(".")
         if not is_ratio:
             result = written[slice(*example.span)].replace(example.text, result)
@@ -486,23 +494,26 @@ NEXT_MARKER = re.compile(rf"{CITATION.pattern}|{SUM.pattern}", re.DOTALL)
 UNDECIDED = re.compile(rf"\[[\s0-9.,:+*/×÷()$€£₹%={DASHES}-]*+\]?")
 OPERATOR = re.compile(rf"[+*/×÷{DASHES}-]")
 
-SENTENCE_END = re.compile(r"[.!?][\"'”’)\]*_]*$")
+CLOSING = "\"'”’)]*_"
+SENTENCE_END = re.compile(rf"[.!?][{re.escape(CLOSING)}]*$")
+WORD_START = r"(?:^|[\s(\[\"'“‘*_])"
 # ponytail: "He joined Acme Inc. The company grew" stays one sentence, which only makes the
 # "no source" mark miss the first half. Look at the next word if that matters.
 ABBREVIATION = re.compile(
-    r"(?:^|[\s(])(?:Inc|Corp|Co|Ltd|Mr|Mrs|Ms|Dr|Prof|St|Jr|Sr|Rs|Ph\.D"
+    rf"{WORD_START}(?:Inc|Corp|Co|Bros|Ltd|Pty|Mr|Mrs|Ms|Dr|Prof|St|Jr|Sr|Rs|Ph\.D"
     r"|(?i:vs|approx|cf|al|incl|excl)|[A-Za-z](?:\.[A-Za-z])*)\.$"
 )
 # these may also end a sentence, which a capital letter then shows
 BEFORE_DIGIT_OR_LOWER = re.compile(
-    rf"(?:^|[\s(])(?:Figs?|Sept|{MONTHS}|(?i:nos?|etc|est|dept|plc))\.$"
+    rf"{WORD_START}(?:Figs?|Sept|{MONTHS}|(?i:nos?|etc|est|dept|plc|avg|max|min|resp))\.$"
 )
 LIST_NUMBER = re.compile(r"^\s*[0-9]{1,2}[.)]\s")
 PASSAGE_NUMBERS = re.compile(rf"\[\s*+[0-9]{{1,2}}(?:[\s,{DASHES}-]++[0-9]{{1,2}})*+\s*+\]")
 YES_OR_NO = re.compile(r"\W*(?:yes|no)\W*", re.IGNORECASE)
 DECLINED = re.compile(
     r"\W*the documents do(?:n't| not) say\b"
-    r"(?:(?!\b(?:but|however|although|though|yet|still)\b)[^,;:])*",
+    r"(?:(?!\b(?:but|however|although|though"
+    r"|(?:yet|still)\s+(?:it|he|she|they|we|there|this|that))\b)[^,;:])*",
     re.IGNORECASE,
 )
 
@@ -685,7 +696,10 @@ class Checker:
             return False
         self.sources.add(source)
         for number in results:  # another sum may use them
-            self.quoted.setdefault(number.value, {})[expression] = _source(number, source.units)
+            result = _source(number, source.units)
+            if source.units is None and _supports(source, replace(number, scale=None)):
+                result = replace(result, guessed=True)
+            self.quoted.setdefault(number.value, {})[expression] = result
         self.has_source = True
         self.events.append({"type": "sum", "expression": shown})
         return True
@@ -721,6 +735,11 @@ class Checker:
         if "\n" in self.space_before_marker and not c.islower():
             return True
         end = self.sentence[-20:]
+        if c.islower():
+            bare = end.rstrip(CLOSING)
+            if bare.endswith("...") or (bare != end and bare.endswith(("?", "!"))):
+                return False  # "shall ... pay" or 'the section "Why RAG?" explains'
+            end = bare  # "(formerly Acme Co.) reported"
         return bool(
             SENTENCE_END.search(end)
             and not ABBREVIATION.search(end)
