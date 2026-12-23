@@ -5,13 +5,13 @@ tried on one machine, but nothing is live yet. The rest is a plan. Numbers marke
 
 ## Intent
 
-Ask questions about your PDFs and get answers where every claim links to the highlighted passage it came from, with
-published accuracy numbers. Any PDF with text works. Company filings are the main example and the benchmark, because
-their answers are figures in long documents that anyone can look up.
+Ask questions about your PDFs and get answers where every claim links to the highlighted passage it came from. Any PDF
+with text works. Company filings are the main example, because their answers are figures in long documents that anyone
+can look up.
 
 This is a portfolio project for both software engineering and AI engineering roles. It should show two things
-the author's other projects don't: slow, failure-prone background work done reliably, and search quality that
-is measured instead of claimed.
+the author's other projects don't: slow, failure-prone background work done reliably, and answers that
+can be checked instead of trusted.
 
 A reviewer should be able to open the live site, click a sample question, click a citation, and see the
 sentence highlighted on the page of the filing, all without uploading anything or signing up.
@@ -19,10 +19,9 @@ sentence highlighted on the page of the filing, all without uploading anything o
 ### Goals
 
 1. Citations that can be checked: exact page, exact words, highlighted. Unsupported claims are visibly marked.
-2. Search quality measured step by step on a public benchmark, including steps that turn out not to help.
-3. Uploads that survive a crashed worker, with no lost or duplicated passages, proven by a test.
-4. A live public demo that costs nothing and needs no payment card. When a free limit is reached it stops; it never bills.
-5. A stranger can run it with `docker compose up` and one API key.
+2. Uploads that survive a crashed worker, with no lost or duplicated passages, proven by a test.
+3. A live public demo that costs nothing and needs no payment card. When a free limit is reached it stops; it never bills.
+4. A stranger can run it with `docker compose up` and one API key.
 
 ### Non-goals
 
@@ -34,7 +33,6 @@ saved chat history, teams and sharing.
 - The README claims something the code doesn't do. That was v1's main problem.
 - It needs so many services that it never gets deployed.
 - It uses any service that needs a card or can charge money.
-- A benchmark number can't be reproduced from the repo.
 
 ## What is wrong with v1
 
@@ -49,7 +47,7 @@ Checked on 2026-12-22 by running the v1 backend in Docker, with a fake model whe
 | Concurrency | Model calls block the server: four simultaneous 3-second answers took 12 seconds |
 | Errors | A failed model call is shown to the user as if it were the answer, internal details included |
 | Sessions | The browser picks its own session ID, and documents are never deleted |
-| Proof | No tests, CI, benchmark or deployment |
+| Proof | No tests, CI or deployment |
 
 v1 stays available at tag `v1.0.0` and branch `v1`.
 
@@ -83,8 +81,7 @@ For the live site, `start.sh` runs both in one small container.
 | API and worker | Python 3.12, FastAPI, psycopg 3 (async pool), plain SQL, numbered `.sql` migrations | Same language as v1. The SQL is the interesting part, so no ORM |
 | Database | Postgres with pgvector | See above |
 | Embeddings | `bge-small-en-v1.5` (384 dimensions) | Small, open (MIT), and available both as a download and on Cloudflare's free allowance |
-| Reranker | `bge-reranker-base` | Same reasons |
-| Where those two run | On the machine itself (`fastembed`) for local use, tests and the benchmark. On Cloudflare Workers AI for the live site | The benchmark needs no key or quota, and the live app stays small enough for free hosting. A test compares both on the same passages, and no benchmark number is published unless they match |
+| Where those two run | On the machine itself (`fastembed`) for local use and tests. On Cloudflare Workers AI for the live site | The tests need no key or quota, and the live app stays small enough for free hosting. A test compares both on the same passages |
 | Answer model | Any OpenAI-compatible endpoint. Default: `gemma-4-26b-a4b-it` on Cloudflare Workers AI, without hidden reasoning ([trial](#the-answer-model)) | The base URL, key and model name are settings, so the next model shutdown is a config change |
 | PDF | PyMuPDF (already used) | Reads text, renders pages and finds the box around a quote. It is AGPL-3.0, so this repo stays public and uses AGPL-3.0 as its licence |
 | Frontend | React, TypeScript, Vite, Tailwind | Rewritten from v1's. The types describe the events of the answer stream |
@@ -100,8 +97,7 @@ For the live site, `start.sh` runs both in one small container.
 | `usage_events` | visitor, salted IP hash, kind (new visitor, upload, question, model call or page image), time. Used for limits, deleted after a day |
 
 There is **no approximate vector index at first**. Each search is filtered to a few documents, and an exact scan
-is both fast and exact at that size. The benchmark database will show at what size this stops being true, and that
-measurement goes in this document. PDFs live in Postgres because the demo caps total uploads. Object storage is the
+is both fast and exact at that size. PDFs live in Postgres because the demo caps total uploads. Object storage is the
 upgrade if that cap has to grow.
 
 ### Processing an upload
@@ -154,7 +150,6 @@ heading) that is searched and embedded with it but never quoted.
    typed question is AND, which matches almost nothing. This ranking is not BM25: it doesn't account for how rare
    a word is.
 3. Merge both lists by reciprocal rank fusion and give the model the top 10.
-4. *Not built yet:* rerank the top 20 before taking the 10. The benchmark decides whether it stays.
 
 Every search is limited to documents that are ready and are either shared or owned by this visitor, and optionally to
 the documents ticked on the screen. This rule lives in one function that all document and passage reads go through.
@@ -162,10 +157,6 @@ the documents ticked on the screen. This rule lives in one function that all doc
 For a follow-up question ("and the year before?"), one short model call first rewrites it into a standalone
 question using the last few messages. First questions skip this call. If it fails, the question is searched as it was typed.
 The browser keeps the conversation and sends those messages along. The server stores none of it.
-
-**A step stays on by default only if the benchmark shows it helps** (exact rule under [Benchmark](#benchmark)) **and
-search stays under 1.5 seconds** (median, one user, on the live site). Steps that fail either test are switched off and
-reported anyway.
 
 ### Answers and citations
 
@@ -191,8 +182,8 @@ If the documents don't contain the answer, the reply says so and shows no citati
 
 What this proves is that the quoted words are really in the document. It does not prove that the quote supports the
 claim: reading the wrong year's column would pass, for example. This does happen: in the [first real run](#first-run-with-the-real-model)
-one answer gave the fourth quarter's margin for the whole year, with a real quote. So the benchmark measures that separately,
-and the screen says so under every answer.
+one answer gave the fourth quarter's margin for the whole year, with a real quote. So the screen
+says so under every answer.
 
 These checks were tightened after a review found false quotes and sums that passed, such as
 "We are nowhere" for "We are now here" or 3 - 8 = 5. Its examples are tests now. Known gaps remain: a quoted "Note 5" still supports
@@ -311,51 +302,6 @@ explain a follow-up question.
 - **Logs:** nothing from a visitor's PDF reaches them, neither its text nor its file name. The worker logs an unexpected
   error as its type and place only, because a database error message can quote a row.
 
-## Benchmark
-
-**Data.** The open [FinanceBench](https://huggingface.co/datasets/PatronusAI/financebench) set: 150 questions over 84
-filings from 32 companies, each with an answer and the page that proves it (35 questions need more than one page).
-The licence is CC BY-NC 4.0. A script fetches the questions and the 84 PDFs (165 MB); neither is committed. Results are published by
-question ID, with attribution.
-
-**Rules, fixed before the first run**
-- Questions are split by company into about 50 for tuning and about 100 for reporting. The split is committed first.
-- All 84 filings are searched together, which is harder than telling the system which filing to read.
-- Before any run, a check confirms that the benchmark's page numbers line up with ours, by finding its evidence text on our
-  pages.
-- **Deciding measure:** the average share of proof pages found in the top 10 passages. A step is kept if it raises this by at least 2
-  points on the tuning questions.
-- The reporting questions are run once, for every configuration, after the defaults are chosen. They never change the
-  defaults. Results come with a paired 95% bootstrap interval, resampled by company, and the README says which gains are clear and
-  which could be chance.
-
-**Part 1: search. No model calls, so it is free and repeatable.** Also reported: the share in the top 5, how high the first
-proof page ranks, and the time taken.
-
-| Run | What it adds |
-|---|---|
-| A | v1-style splitting: 510-token windows with 50 overlapping, running across pages. Vector search |
-| B | passages that stay on one page |
-| C | B + headers |
-| D | C, keyword search only |
-| E | C, both searches merged |
-| F | E + reranker |
-
-A passage in run A is credited with every page it touches, which favours it. Whether the page *shown to the user* is right is a
-separate measure. Run A uses the new embedding model and its tokenizer, so it is v1's splitting, not v1 itself.
-
-**Part 2: answers.** Three runs: A's search, the best search, and the correct pages handed over directly. The third
-separates search mistakes from answer mistakes. Measures:
-- **Correct, wrong or declined.** Judged by a model from a different family than the one answering. The author labels
-  50 answers by hand without seeing the judge's verdict, and the agreement between the two is published.
-- **Citations:** share of quotes found, share on a proof page, and, on the same 50 answers, whether the quote supports the claim.
-
-The answering model is the one the live site uses, so the published numbers describe the demo. It is picked by a small trial of the free
-models on the tuning questions, larger than the [first one](#the-answer-model). Runs stay inside the daily free allowance, so they save after every question and resume the next
-day.
-
-**In CI:** a small search test on PDFs made for this repo, which fails if a proof page drops out of the top 5.
-
 ## Proof for the engineering side
 
 | Claim | Check |
@@ -364,6 +310,7 @@ day.
 | A slow worker can't overwrite | Test: let its lease expire, let another worker finish, then let the first one try to write |
 | Visitors can't see each other's documents | Test: every document and question route with a second visitor's token |
 | Limits work | Test: request number limit + 1 is refused, including when requests arrive together |
+| Search finds the right page | A small test on made-up reports, which fails if a page with the answer drops out of the top 5 |
 | Quotes are checked and highlighted right | Tests on quotes, table rows, units and sums. 33 real answers were replayed after the checks were tightened. In the first real run, 51 highlights were compared with the page by eye |
 | The demo works | After each deploy and once a day: ask one question on the live site and require a checked citation |
 
@@ -526,8 +473,8 @@ list had already been retired and answered `410`, which is why the model is a se
 ### First run with the real model
 
 On 2026-12-23, with the finished app: 18 questions on the two reports, 5 on two short sample documents, and 10 on a research paper (the
-[RAG paper](https://arxiv.org/abs/2005.11401), 19 pages). 5 of the 33 were follow-ups. This was a check that the parts work together. The
-benchmark measures accuracy.
+[RAG paper](https://arxiv.org/abs/2005.11401), 19 pages). 5 of the 33 were follow-ups. This was a check that the parts work together,
+not an accuracy figure.
 
 | Checked | Result |
 |---|---|
@@ -540,7 +487,7 @@ benchmark measures accuracy.
 After the checks were tightened, the same questions were asked again: the same 22 were right, 60 of 61 quotes were found, all 60 were highlighted
 on the quoted words (compared by a script), and the only answer marked was the wrong 44.0.
 
-The six misses are left as they are until the benchmark, because tuning on so few questions could make others worse:
+The six misses are left as they are, because tuning on so few questions could make others worse:
 
 - **Wrong, with a real quote:** 3M's operating margin for 2018 was given as 22.4%, which is the fourth quarter's. The year's was 22.0%.
 - **Wrong, and marked as such:** a score from the paper's development set (44.0) instead of the test set (44.5). The quote skipped several table
@@ -558,7 +505,7 @@ one. The site-wide limits are checked before any model call.
 **Ruled out:** Google Cloud Run and paid Gemini (both need a card), Gemini's free tier (its terms don't allow it for apps offered to people in
 the EU, UK or Switzerland), and Hugging Face Docker Spaces (now needs a paid plan).
 
-The demo has 5 filings from the benchmark's list, already processed: 3M 2018, Apple 2022, Microsoft 2023, Netflix 2022 and Nike 2021.
+The demo has 5 filings, already processed: 3M 2018, Apple 2022, Microsoft 2023, Netflix 2022 and Nike 2021.
 The sample questions were written for this project. Each was asked three times and is only used because it was right every time.
 
 **Rehearsal, 2026-12-23.** On a development machine, with the settings above, a tenth of a CPU, 512 MB and a stand-in for Workers AI, and the site from
@@ -600,10 +547,8 @@ Each step ends with something that works and is merged. The live link comes thir
    - Changed: lower fixed limits instead of a shared daily model budget, and a limit on page images.
    - Accepted risk: a determined visitor can still keep the database awake.
    - Left: compare the real use with the [free limits](#hosting) after two days.
-4. **Search benchmark:** part 1, the reranker, and final defaults.
-5. **Answer benchmark:** part 2, then a README with final numbers.
 
 ## Left to the builder
 
-Module layout, exact prompts, visual style, the fake model server, the judge model, and lease and batch sizes.
+Module layout, exact prompts, visual style, the fake model server, and lease and batch sizes.
 Any of these can change without asking.

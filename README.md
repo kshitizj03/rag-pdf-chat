@@ -23,19 +23,6 @@ checks the answer while it streams:
 
 A real quote can still stand behind a wrong claim. That is why its page is one click away.
 
-## First results
-
-A first trial with 33 questions about annual reports, a research paper and two short documents:
-
-| Checked | Result |
-|---|---|
-| Questions the documents answer | 22 of 28 right, 4 declined, 2 wrong |
-| Questions they don't answer | 5 of 5 declined |
-| Quotes found in the document | 56 of 57 |
-
-That is too few questions to tune on, so a larger benchmark comes next. The [design document](docs/DESIGN.md#first-run-with-the-real-model)
-explains every miss.
-
 ## How it works
 
 ```
@@ -43,7 +30,7 @@ React  ->  FastAPI: search -> model -> check quotes -> stream
               |
            Postgres (pgvector): PDFs, job queue, passages, vectors
               |
-           Worker: claim -> read 10 pages -> split -> embed -> save -> next 10
+           Worker: claim -> read 10 pages -> split -> embed -> save
 ```
 
 - **Search:** by meaning (`bge-small` vectors) and by words, merged with reciprocal rank fusion. The ten best passages go to the
