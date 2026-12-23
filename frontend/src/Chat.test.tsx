@@ -1,8 +1,9 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
-import { beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App } from "./App";
 import type { AnswerEvent, Citation } from "./answer";
 import * as api from "./api";
+import { screenSize } from "./test-setup";
 
 vi.mock("./api", async (original) => ({
   ...(await original<typeof api>()),
@@ -98,6 +99,8 @@ const box = () => screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Your
 const button = (name: string | RegExp) => screen.getByRole<HTMLButtonElement>("button", { name });
 const answer = () => within(screen.getAllByRole("article").at(-1) as HTMLElement);
 const spoken = () => document.getElementById("spoken")?.textContent;
+const status = () => document.getElementById("answer-status")?.textContent;
+const source = () => within(screen.getByRole("complementary", { name: "Source" }));
 
 async function open(...documents: api.Document[]) {
   listDocuments.mockResolvedValue(documents);
@@ -117,6 +120,10 @@ beforeEach(() => {
   pageImage.mockReset().mockResolvedValue("blob:page");
   boxes.mockReset().mockResolvedValue([[0.1, 0.2, 0.5, 0.22]]);
   vi.spyOn(URL, "revokeObjectURL").mockReturnValue();
+});
+
+afterEach(() => {
+  screenSize.wide = true;
 });
 
 test("the text appears while it streams, and is announced once per sentence", async () => {
@@ -141,8 +148,10 @@ test("a citation has a name, and opens its page with the words highlighted", asy
   await send(TRACE, token("It was $1,577 million"), cite());
   fireEvent.click(button("Source 1, 3M_2018_10K.pdf, page 39"));
   await act(async () => {});
-  expect(pageImage).toHaveBeenCalledExactlyOnceWith("d1", 39);
-  expect(boxes).toHaveBeenCalledExactlyOnceWith("d1", 39, ["Purchases of property", "(1,577)"]);
+  expect(pageImage).toHaveBeenCalledOnce();
+  expect(pageImage.mock.calls[0].slice(0, 2)).toEqual(["d1", 39]);
+  expect(boxes).toHaveBeenCalledOnce();
+  expect(boxes.mock.calls[0].slice(0, 3)).toEqual(["d1", 39, ["Purchases of property", "(1,577)"]]);
   fireEvent.load(screen.getByRole("img", { name: "Page 39 of 3M_2018_10K.pdf" }));
   expect(document.querySelectorAll("mark")).toHaveLength(1);
   await send(token(" in 2018."), end(), DONE);
@@ -158,8 +167,8 @@ test("every problem has words", async () => {
     cite({ found: false }),
     token("."),
     end(),
-    token(" It was 10,858 and 7."),
-    end({ numbers: ["10,858", "7"] }),
+    token(" It was 10,858 and 7, so 7."),
+    end({ numbers: ["10,858", "7", "7"] }),
     token(" It grew."),
     end({ no_source: true }),
     token(" That is 4.8%"),
@@ -169,12 +178,11 @@ test("every problem has words", async () => {
     DONE,
   );
   answer().getByText("quote not found");
-  answer().getByText("number not in the source: 10,858");
-  answer().getByText("number not in the source: 7");
+  answer().getByText("10,858 and 7: not in source");
   answer().getByText("no source");
   answer().getByText("calculated: 1,577 / 32,765");
   expect(spoken()).toContain("quote not found");
-  expect(spoken()).toContain("number not in the source: 10,858");
+  expect(spoken()).toContain("10,858 and 7: not in source");
   expect(spoken()).toContain("no source");
   expect(spoken()).toContain("calculated: 1,577 / 32,765");
 });
@@ -278,6 +286,138 @@ test("a refused question stays in the box, with the server's message", async () 
   expect(box().value).toBe("");
 });
 
+test("a refused question doesn't announce the answer before it again", async () => {
+  await open(FILING);
+  const send = script();
+  await put("Capex?");
+  await send(token("It was 1."), end(), token(" Then"));
+  fireEvent.click(button("Stop"));
+  expect(spoken()).toBe("It was 1.");
+  refuse(new api.ApiError(429, "You have asked 20 questions today."));
+  await put("And in 2017?");
+  answer().getByText("Stopped.");
+  expect(spoken()).toBe("");
+  expect(status()).toBe("");
+});
+
+test("one short text announces the search, a stop, and a sentence that isn't checked", async () => {
+  await open(FILING);
+  let send = script();
+  await put("One?");
+  expect(status()).toBe("Searching the filings.");
+  await send(TRACE, token("It was 1."), end());
+  fireEvent.click(button("Stop"));
+  expect(status()).toBe("Stopped.");
+
+  send = script();
+  await put("Two?");
+  expect(status()).toBe("Searching the filings.");
+  await send(token("It was"));
+  fireEvent.click(button("Stop"));
+  expect(status()).toBe("Stopped. The last sentence is not checked.");
+
+  send = script();
+  await put("Three?");
+  await send(token("It was"), { type: "error", detail: "Broken.", request_id: null });
+  expect(status()).toBe("The last sentence is not checked."); // the error is an alert
+
+  send = script();
+  await put("Four?");
+  await send(token("It was 1."), end(), DONE);
+  expect(status()).toBe("");
+});
+
+test("a complete answer opens its first found source, and leaves the focus", async () => {
+  await open(FILING);
+  const send = script();
+  await put("Capex?");
+  box().focus();
+  await send(token("One"), cite({ found: false }), cite({ number: 2, page: 60 }));
+  await send(cite({ number: 3 }), token("."), end());
+  expect(pageImage).not.toHaveBeenCalled();
+  await send(DONE);
+  source().getByRole("heading", { name: "Page 60" });
+  expect(button(/^Source 2,/).ariaCurrent).toBe("true");
+  expect(document.activeElement).toBe(box());
+  fireEvent.load(screen.getByRole("img"));
+  expect(
+    source()
+      .getByText(/^Highlighted/)
+      .closest("[aria-live]")?.ariaLive,
+  ).toBe("off");
+
+  // closed from inside, it leaves the focus on its citation
+  source().getByRole("button", { name: "Close" }).focus();
+  fireEvent.click(source().getByRole("button", { name: "Close" }));
+  expect(document.activeElement).toBe(button(/^Source 2,/));
+  fireEvent.click(button(/^Source 2,/));
+  await act(async () => {});
+  fireEvent.load(screen.getByRole("img"));
+  expect(
+    source()
+      .getByText(/^Highlighted/)
+      .closest("[aria-live]")?.ariaLive,
+  ).toBe("polite");
+});
+
+test("no source opens by itself on a small screen", async () => {
+  screenSize.wide = false;
+  await open(FILING);
+  const send = script();
+  await put("Capex?");
+  await send(token("One"), cite(), end(), DONE);
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+test("no source opens by itself after Stop, an error, a declined answer or a lost quote", async () => {
+  await open(FILING);
+  let send = script();
+  await put("One?");
+  await send(token("One"), cite(), end());
+  fireEvent.click(button("Stop"));
+  await act(async () => {});
+  const endings: AnswerEvent[][] = [
+    [cite(), end(), { type: "error", detail: "Broken.", request_id: null }],
+    [cite(), end(), { ...DONE, declined: true }],
+    [cite({ found: false }), end(), DONE],
+  ];
+  for (const events of endings) {
+    send = script();
+    await put("Next?");
+    await send(token("Text"), ...events);
+  }
+  expect(pageImage).not.toHaveBeenCalled();
+});
+
+test("the source panel stays as the reader left it while the answer ran", async () => {
+  await open(FILING);
+  let send = script();
+  await put("One?");
+  await send(token("One"), cite(), cite({ number: 2, page: 60 }));
+  fireEvent.click(button(/^Source 2,/));
+  await send(end(), DONE);
+  source().getByRole("heading", { name: "Page 60" });
+
+  send = script();
+  await put("Two?");
+  await send(token("One"), cite({ number: 3, page: 70 }));
+  fireEvent.click(source().getByRole("button", { name: "Close" }));
+  await send(end(), DONE);
+  expect(source().queryByRole("heading")).toBeNull();
+
+  // closed before the question, it opens again
+  send = script();
+  await put("Three?");
+  await send(token("One"), cite({ number: 4, page: 80 }), end(), DONE);
+  source().getByRole("heading", { name: "Page 80" });
+
+  // one that is still open stays
+  send = script();
+  await put("Four?");
+  await send(token("One"), cite({ number: 5, page: 90 }), end(), DONE);
+  source().getByRole("heading", { name: "Page 80" });
+});
+
 test("a filing that is gone leaves the list", async () => {
   await open(FILING, { ...FILING, id: "d2", filename: "gone.pdf" });
   listDocuments.mockResolvedValue([FILING]);
@@ -370,7 +510,7 @@ test("How this was found lists the passages, their ranks and the times", async (
   expect(rows).toEqual([
     ["Filing", "Page", "Rank by meaning", "Rank by words"],
     ["3M_2018_10K.pdf", "39", "3", "1"],
-    ["3M_2018_10K.pdf", "60", "7", "none"],
+    ["3M_2018_10K.pdf", "60", "7", "not in top 30"],
   ]);
   found.getByText("What was 3M's capex in 2018?");
   for (const time of ["420 ms", "31 ms", "12 ms", "640 ms", "1.9 s"]) found.getByText(time);

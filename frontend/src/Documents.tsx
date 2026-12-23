@@ -20,9 +20,14 @@ type Props = {
   /** Not the ticked ones, so that a document that becomes ready is ticked without a click. */
   unticked: ReadonlySet<string>;
   onUnticked: (unticked: ReadonlySet<string>) => void;
+  /** Where messages go while this list is out of sight. */
+  place: HTMLElement | null;
+  /** How many have been asked. The next one clears the messages in `place`. */
+  questions: number;
 };
 
-export function Documents({ documents, onDocuments, unticked, onUnticked }: Props) {
+export function Documents(props: Props) {
+  const { documents, onDocuments, unticked, onUnticked, place, questions } = props;
   const [listError, setListError] = useState("");
   const [error, setError] = useState("");
   const [pending, setPending] = useState("");
@@ -50,7 +55,8 @@ export function Documents({ documents, onDocuments, unticked, onUnticked }: Prop
     refresh();
   }, [refresh]);
 
-  const busy = documents?.some(({ status }) => status === "queued" || status === "processing");
+  const reading = documents?.filter(({ status }) => status === "queued" || status === "processing");
+  const busy = !!reading?.length;
   useEffect(() => {
     if (!busy) return;
     let timer = setTimeout(poll, POLL_MS);
@@ -85,6 +91,14 @@ export function Documents({ documents, onDocuments, unticked, onUnticked }: Prop
     }
   }, [documents]);
 
+  const hidden = place !== null;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a question ends the old messages too
+  useEffect(() => {
+    if (!hidden) return; // when the list closes, they have been seen in it
+    setError("");
+    setAnnouncement("");
+  }, [hidden, questions]);
+
   async function run(label: string, action: () => Promise<unknown>) {
     setPending(label);
     setAnnouncement(label);
@@ -97,6 +111,7 @@ export function Documents({ documents, onDocuments, unticked, onUnticked }: Prop
     }
     setError(problem);
     setPending("");
+    setAnnouncement((news) => (news === label ? "" : news));
     await refresh();
   }
 
@@ -158,6 +173,27 @@ export function Documents({ documents, onDocuments, unticked, onUnticked }: Prop
     onUnticked(next);
   }
 
+  const listProblem = listError && (
+    <p role="alert" className="text-sm text-pencil">
+      {listError}{" "}
+      <button type="button" className="underline" onClick={refresh}>
+        Try again
+      </button>
+    </p>
+  );
+  const problem = error && (
+    <p role="alert" className="text-sm text-pencil">
+      {error}
+    </p>
+  );
+  const news = new Set([
+    pending || announcement,
+    // before the first question, the chat itself shows the progress if nothing is ready
+    ...(questions > 0 || documents?.some(({ status }) => status === "ready")
+      ? (reading ?? []).map((item) => `${item.filename}: ${progress(item)}`)
+      : []),
+  ]);
+
   return (
     <section aria-labelledby="filings" className="flex flex-col gap-5">
       <h2 id="filings" ref={heading} tabIndex={-1} className="font-display text-lg font-medium">
@@ -205,14 +241,16 @@ export function Documents({ documents, onDocuments, unticked, onUnticked }: Prop
           </li>
         ))}
       </ul>
-      {listError && (
-        <p role="alert" className="text-sm text-pencil">
-          {listError}{" "}
-          <button type="button" className="underline" onClick={refresh}>
-            Try again
-          </button>
-        </p>
-      )}
+      {!hidden && listProblem}
+      {place &&
+        createPortal(
+          <div className="mx-4 mt-2 mb-2 flex flex-col gap-1 rounded-md bg-pad px-3 py-2 text-sm text-ink [overflow-wrap:anywhere] empty:hidden">
+            {[...news].map((text) => text && <p key={text}>{text}</p>)}
+            {problem}
+            {listProblem}
+          </div>,
+          place,
+        )}
 
       <div className="flex flex-col gap-2">
         <input
@@ -242,11 +280,7 @@ export function Documents({ documents, onDocuments, unticked, onUnticked }: Prop
           </p>,
           document.body,
         )}
-        {error && (
-          <p role="alert" className="text-sm text-pencil">
-            {error}
-          </p>
-        )}
+        {!hidden && problem}
         <p id="upload-notice" className="max-w-[36rem] text-sm text-soft">
           Or drop one anywhere on this page, up to {MAX_MB} MB. Use public documents only: passages
           are sent to Cloudflare to be processed. Files are deleted after 24 hours, or at once when

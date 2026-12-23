@@ -12,6 +12,10 @@ window.matchMedia = () =>
 
 Element.prototype.scrollIntoView = () => {};
 
+HTMLElement.prototype.hidePopover = function () {
+  this.dispatchEvent(Object.assign(new Event("toggle"), { newState: "closed" }));
+};
+
 HTMLDialogElement.prototype.showModal = function () {
   this.open = true;
 };

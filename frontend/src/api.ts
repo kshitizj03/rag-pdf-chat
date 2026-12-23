@@ -49,13 +49,23 @@ export async function deleteDocument(id: string): Promise<void> {
 }
 
 /** An object URL, which the caller has to revoke. */
-export async function pageImage(id: string, page: number): Promise<string> {
-  const response = await request(`/api/documents/${id}/pages/${page}.png`);
+export async function pageImage(
+  id: string,
+  page: number,
+  init: Pick<RequestInit, "signal" | "cache">,
+): Promise<string> {
+  const response = await request(`/api/documents/${id}/pages/${page}.png`, init);
   return URL.createObjectURL(await response.blob());
 }
 
-export async function boxes(id: string, page: number, pieces: string[]): Promise<Box[]> {
-  const response = await request(`/api/documents/${id}/pages/${page}/boxes`, post({ pieces }));
+export async function boxes(
+  id: string,
+  page: number,
+  pieces: string[],
+  signal: AbortSignal,
+): Promise<Box[]> {
+  const path = `/api/documents/${id}/pages/${page}/boxes`;
+  const response = await request(path, { ...post({ pieces }), signal });
   return (await response.json()).boxes;
 }
 

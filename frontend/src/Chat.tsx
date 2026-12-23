@@ -26,7 +26,7 @@ export type Asked = { question: string; answer: Answer };
 type Citing = {
   /** The citation whose page is open. */
   opened: Citation | undefined;
-  onOpen: (citation: Citation, opener: HTMLElement) => void;
+  onOpen: (citation: Citation) => void;
 };
 
 type Props = Citing & {
@@ -36,13 +36,21 @@ type Props = Citing & {
   onAsked: Dispatch<SetStateAction<Asked[]>>;
   /** A filing in the list doesn't exist any more. */
   onGone: () => void;
+  /** A complete answer, unless the reader has opened or closed a source while it ran. */
+  onAnswered: (firstFound: Citation) => void;
 };
 
-export function Chat({ documents, unticked, asked, onAsked, onGone, ...citing }: Props) {
+export function Chat(props: Props) {
+  const { documents, unticked, asked, onAsked, onGone, onAnswered, ...citing } = props;
   const [draft, setDraft] = useState("");
   const [error, setError] = useState("");
   const running = useRef<AbortController>(null);
   useEffect(() => () => running.current?.abort(), []);
+  const sourceChanged = useRef(false);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: whenever one is opened or closed
+  useEffect(() => {
+    sourceChanged.current = true;
+  }, [citing.opened]);
 
   const searched = documents.filter(({ id, status }) => status === "ready" && !unticked.has(id));
   // on a phone the list with its progress is out of sight
@@ -68,6 +76,8 @@ export function Chat({ documents, unticked, asked, onAsked, onGone, ...citing }:
     setDraft("");
     setError("");
     onAsked([...asked, { question, answer: NEW_ANSWER }]);
+    sourceChanged.current = false;
+    let answer = NEW_ANSWER;
     try {
       const events = ask({
         question,
@@ -80,7 +90,13 @@ export function Chat({ documents, unticked, asked, onAsked, onGone, ...citing }:
       });
       for await (const event of events) {
         if (signal.aborted) return; // by now the last answer may be another one
-        changeAnswer((answer) => applyEvent(answer, event));
+        const changed = applyEvent(answer, event);
+        answer = changed;
+        changeAnswer(() => changed);
+      }
+      const first = answer.sentences.flatMap(({ parts }) => parts).find(isFound);
+      if (first && answer.state === "done" && !answer.declined && !sourceChanged.current) {
+        onAnswered(first);
       }
     } catch (error) {
       if (signal.aborted) return;
@@ -138,13 +154,18 @@ export function Chat({ documents, unticked, asked, onAsked, onGone, ...citing }:
           ))}
         </div>
       </div>
+      {/* after a refusal, the last answer is one that has been announced already */}
       <div id="spoken" aria-live="polite" className="sr-only">
-        {last?.sentences.map(
-          (sentence, i) =>
-            // biome-ignore lint/suspicious/noArrayIndexKey: sentences are only added at the end
-            sentence.closed && <p key={i}>{spoken(sentence)}</p>,
-        )}
+        {!error &&
+          last?.sentences.map(
+            (sentence, i) =>
+              // biome-ignore lint/suspicious/noArrayIndexKey: sentences are only added at the end
+              sentence.closed && <p key={i}>{spoken(sentence)}</p>,
+          )}
       </div>
+      <p id="answer-status" aria-live="polite" className="sr-only">
+        {!error && last && statusOf(last)}
+      </p>
       <div className="border-t border-rule px-4 pt-4 pb-4 wide:px-8 wide:pb-6">
         <div className="mx-auto max-w-[42rem]">
           {error && (
@@ -195,6 +216,26 @@ function whatIsSearched(documents: Document[], searched: number): string {
     : "You can ask as soon as a filing has been read.";
 }
 
+/** What is announced beside the sentences. An error is an alert of its own. */
+function statusOf(answer: Answer): string {
+  if (answer.state === "streaming") {
+    return answer.sentences.length ? "" : "Searching the filings.";
+  }
+  return [
+    answer.state === "stopped" && "Stopped.",
+    endsUnchecked(answer) && "The last sentence is not checked.",
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+
+/** The server looks at a sentence when it is complete. */
+const endsUnchecked = ({ state, sentences }: Answer) =>
+  state !== "streaming" && sentences.at(-1)?.closed === false;
+
+const isFound = (part: Part): part is Extract<Part, { type: "citation" }> =>
+  part.type === "citation" && part.found && part.document_id !== null;
+
 function AnswerText({ question, answer, ...citing }: Citing & Asked) {
   const { sentences, trace, state, error, requestId, ms } = answer;
   return (
@@ -205,9 +246,7 @@ function AnswerText({ question, answer, ...citing }: Citing & Asked) {
             // biome-ignore lint/suspicious/noArrayIndexKey: sentences are only added at the end
             <SentenceText key={i} sentence={sentence} {...citing} />
           ))}
-          {state !== "streaming" && !sentences.at(-1)?.closed && (
-            <span className="note note-problem">not checked</span>
-          )}
+          {endsUnchecked(answer) && <span className="note note-problem">not checked</span>}
         </p>
       )}
       {state === "streaming" && sentences.length === 0 && (
@@ -253,7 +292,7 @@ function SentenceText({ sentence, opened, onOpen }: Citing & { sentence: Sentenc
                 title={`${part.filename}, page ${part.page}`}
                 aria-label={sourceName(part)}
                 aria-current={part === opened || undefined}
-                onClick={(event) => onOpen(part, event.currentTarget)}
+                onClick={() => onOpen(part)}
               >
                 {part.number}
               </button>
@@ -278,7 +317,7 @@ const sourceName = ({ number, filename, page }: Citation) =>
 const sumText = (expression: string) => `calculated: ${expression}`;
 
 const problems = ({ noSource, numbers }: Sentence) => [
-  ...[...new Set(numbers)].map((number) => `number not in the source: ${number}`),
+  ...(numbers.length ? [`${[...new Set(numbers)].join(" and ")}: not in source`] : []),
   ...(noSource ? ["no source"] : []),
 ];
 
@@ -298,6 +337,8 @@ const textOf = ({ sentences }: Answer) =>
     .map((part) => (part.type === "text" ? part.text : ""))
     .join("")
     .trim();
+
+const UNRANKED = "not in top 30"; // each search returns that many
 
 function Found({ question, trace, ms }: { question: string; trace: Trace; ms: Answer["ms"] }) {
   const rewritten = trace.question !== question;
@@ -337,8 +378,8 @@ function Found({ question, trace, ms }: { question: string; trace: Trace; ms: An
                   <span className="line-clamp-2 [overflow-wrap:anywhere]">{hit.filename}</span>
                 </td>
                 <td>{hit.page}</td>
-                <td>{hit.vector_rank ?? "none"}</td>
-                <td>{hit.keyword_rank ?? "none"}</td>
+                <td>{hit.vector_rank ?? UNRANKED}</td>
+                <td>{hit.keyword_rank ?? UNRANKED}</td>
               </tr>
             ))}
           </tbody>

@@ -4,7 +4,11 @@ import { ApiError, type Box, boxes, pageImage } from "./api";
 import { describe } from "./Documents";
 
 /** An object, because a click on the same citation opens it anew. */
-export type Opened = { citation: Citation };
+export type Opened = {
+  citation: Citation;
+  /** Opened at the end of an answer and not by the reader, so nothing is announced. */
+  unasked?: boolean;
+};
 
 type Page = {
   image?: string;
@@ -12,13 +16,20 @@ type Page = {
   loaded?: boolean;
   /** Unknown until the server has answered, and empty if it can't locate the words. */
   highlights?: Box[];
+  highlightsFailed?: boolean;
   error?: { text: string; final: boolean };
 };
 
-type Props = { opened: Opened | null; wide: boolean; onClose: () => void };
+type Props = {
+  opened: Opened | null;
+  wide: boolean;
+  onClose: () => void;
+  /** The place in the dialog for messages about documents: everything behind it is inert. */
+  onPlace: (place: HTMLElement | null) => void;
+};
 
 /** The page of a citation: beside the chat on a wide screen, otherwise a dialog over it. */
-export function Source({ opened, wide, onClose }: Props) {
+export function Source({ opened, wide, onClose, onPlace }: Props) {
   const [page, setPage] = useState<Page>({});
   const [attempt, setAttempt] = useState(0);
   // fitted at first, also on a phone: a table's row is highlighted at both ends
@@ -29,48 +40,60 @@ export function Source({ opened, wide, onClose }: Props) {
     setPage({});
     const { document_id, page, pieces, found } = opened?.citation ?? {};
     if (!document_id || !page || !pieces) return;
-    let current = true;
+    const loading = new AbortController();
+    const { signal } = loading;
     let url = "";
-    const change = (news: Page) => current && setPage((page) => ({ ...page, ...news }));
+    const change = (news: Page) => signal.aborted || setPage((page) => ({ ...page, ...news }));
+    const fail = (error: unknown, news: Page) => {
+      if (error instanceof ApiError && error.status === 404) {
+        change({ error: { final: true, text: "This page is no longer available." } });
+        loading.abort();
+      } else {
+        change(news);
+      }
+    };
 
-    pageImage(document_id, page).then(
+    // The browser keeps an image for a day. Without a request for the boxes, only the server's
+    // answer to this one tells that the filing is gone.
+    pageImage(document_id, page, { signal, cache: found ? "default" : "no-cache" }).then(
       (image) => {
-        if (!current) return URL.revokeObjectURL(image);
+        if (signal.aborted) return URL.revokeObjectURL(image);
         url = image;
         change({ image });
       },
-      (error) => {
-        const final = error instanceof ApiError && error.status === 404;
-        change({
-          error: { final, text: final ? "This page is no longer available." : describe(error) },
-        });
-      },
+      (error) => fail(error, { error: { final: false, text: describe(error) } }),
     );
     if (found) {
-      boxes(document_id, page, pieces)
-        .catch(() => [])
-        .then((highlights) => change({ highlights }));
+      boxes(document_id, page, pieces, signal).then(
+        (highlights) => change({ highlights }),
+        (error) => fail(error, { highlightsFailed: true }),
+      );
     }
     return () => {
-      current = false;
+      loading.abort();
       if (url) URL.revokeObjectURL(url);
     };
   }, [opened, attempt]);
 
   if (!opened) return wide && <Blank />;
   const { citation } = opened;
-  const { image, loaded, highlights, error } = page;
+  const { image, loaded, highlights, highlightsFailed, error } = page;
+  const quote = citation.pieces.join(" ... ");
 
   const content = (
     <>
+      {!wide && <div ref={onPlace} />}
       <header className="flex items-start gap-3 px-4 pt-4 wide:px-6 wide:pt-5">
         <div className="min-w-0 grow">
           <h2 className="font-display text-2xl leading-tight font-medium">Page {citation.page}</h2>
-          <p className="line-clamp-2 text-sm text-mist [overflow-wrap:anywhere]">
+          <p
+            title={citation.filename ?? undefined}
+            className="line-clamp-2 text-sm text-mist [overflow-wrap:anywhere]"
+          >
             {citation.filename}
           </p>
         </div>
-        {image && (
+        {image && !error && (
           <button type="button" className="button-quiet" onClick={() => setLarge(!large)}>
             {large ? "Fit to width" : "Enlarge"}
           </button>
@@ -90,9 +113,9 @@ export function Source({ opened, wide, onClose }: Props) {
       </header>
       <div className="px-4 pt-3 pb-4 wide:px-6">
         <p className="max-h-24 overflow-y-auto font-paper leading-snug [overflow-wrap:anywhere]">
-          <q>{citation.pieces.join(" ... ")}</q>
+          <q>{quote}</q>
         </p>
-        <div aria-live="polite" className="text-sm">
+        <div aria-live={opened.unasked ? "off" : "polite"} className="text-sm">
           {error && <p className="mt-2">{error.text}</p>}
           {!error && !citation.found && (
             <p className="mt-2">The passage on this page doesn't contain these words.</p>
@@ -100,11 +123,17 @@ export function Source({ opened, wide, onClose }: Props) {
           {!error && highlights?.length === 0 && (
             <p className="mt-2">These words couldn't be located on the image of this page.</p>
           )}
-          {loaded && highlights && highlights.length > 0 && (
-            <p className="sr-only">These words are highlighted on the page.</p>
+          {!error && highlightsFailed && <p className="mt-2">The highlights couldn't be loaded.</p>}
+          {!error && loaded && highlights && highlights.length > 0 && (
+            // beside the chat the focus stays on the citation, so nothing has read the quote yet
+            <p className="sr-only">
+              {wide
+                ? `Highlighted on the page: ${quote}`
+                : "These words are highlighted on the page."}
+            </p>
           )}
         </div>
-        {error && !error.final && (
+        {(error ? !error.final : highlightsFailed) && (
           <button
             type="button"
             className="button-quiet mt-3"

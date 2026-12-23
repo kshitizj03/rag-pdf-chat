@@ -11,7 +11,6 @@ export function App() {
   const [unticked, setUnticked] = useState<ReadonlySet<string>>(new Set());
   const [asked, setAsked] = useState<Asked[]>([]);
   const [opened, setOpened] = useState<Opened | null>(null);
-  const opener = useRef<HTMLElement>(null);
   const chat = useRef<HTMLElement>(null);
   const filings = useRef<HTMLElement>(null);
   const filingsButton = useRef<HTMLButtonElement>(null);
@@ -27,14 +26,22 @@ export function App() {
     }
   }, [start, wide]);
 
-  function open(citation: Citation, button: HTMLElement) {
-    opener.current = button;
-    setOpened({ citation });
+  // Where messages about documents go while the list is out of sight.
+  const [drawer, setDrawer] = useState(false);
+  const [chatPlace, setChatPlace] = useState<HTMLElement | null>(null);
+  const [dialogPlace, setDialogPlace] = useState<HTMLElement | null>(null);
+  const place = start || wide || drawer ? null : (dialogPlace ?? chatPlace);
+
+  /** At the end of an answer. It leaves a source alone that is open already. */
+  function openFirst(citation: Citation) {
+    if (query.matches) setOpened((opened) => opened ?? { citation, unasked: true });
   }
 
   function close() {
     setOpened(null);
-    if (!chat.current?.contains(document.activeElement)) opener.current?.focus();
+    if (!chat.current?.contains(document.activeElement)) {
+      chat.current?.querySelector<HTMLElement>("[aria-current]")?.focus(); // the open citation
+    }
   }
 
   return (
@@ -77,12 +84,26 @@ export function App() {
         // a closed drawer stays mounted, because it asks for the progress and takes dropped files
         popover={start || wide ? undefined : "auto"}
         className="filings"
+        onToggle={(event) => setDrawer(event.newState === "open")}
+        onBlur={({ currentTarget, relatedTarget }) => {
+          // Tab would go on behind the drawer. A click on its button closes it anyway.
+          if (
+            drawer &&
+            relatedTarget &&
+            relatedTarget !== filingsButton.current &&
+            !currentTarget.contains(relatedTarget)
+          ) {
+            currentTarget.hidePopover();
+          }
+        }}
       >
         <Documents
           documents={documents}
           onDocuments={setDocuments}
           unticked={unticked}
           onUnticked={setUnticked}
+          place={place}
+          questions={asked.length}
         />
         {!start && (
           <button
@@ -97,24 +118,26 @@ export function App() {
       </aside>
       {!start && (
         <main ref={chat} className="flex min-h-0 min-w-0 flex-col [grid-area:chat]">
+          <div ref={setChatPlace} />
           <Chat
             documents={documents ?? []}
             unticked={unticked}
             asked={asked}
             onAsked={setAsked}
             opened={opened?.citation}
-            onOpen={open}
+            onOpen={(citation) => setOpened({ citation })}
+            onAnswered={openFirst}
             // if this fails, the next question gets the same answer
             onGone={() => listDocuments().then(setDocuments, () => {})}
           />
         </main>
       )}
-      <Source opened={opened} wide={wide} onClose={close} />
+      <Source opened={opened} wide={wide} onClose={close} onPlace={setDialogPlace} />
     </div>
   );
 }
 
-const query = window.matchMedia("(min-width: 900px)"); // the breakpoint "wide" in index.css
+const query = window.matchMedia("(min-width: 1100px)"); // the breakpoint "wide" in index.css
 
 function useWide(): boolean {
   return useSyncExternalStore(

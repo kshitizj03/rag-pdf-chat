@@ -7,7 +7,7 @@
  * couldn't be checked. The serif is only for words that come from a filing.
  */
 @theme {
-  --breakpoint-wide: 900px;
+  --breakpoint-wide: 1100px;
 
   --color-ink: #14261e;
   --color-soft: #4a5f54;

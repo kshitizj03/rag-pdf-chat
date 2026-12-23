@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App } from "./App";
 import type { AnswerEvent, Citation } from "./answer";
@@ -31,7 +31,6 @@ const EVENTS: AnswerEvent[] = [
   { type: "citation", ...SECOND },
   { type: "citation", ...LOST },
   { type: "sentence", no_source: false, numbers: [] },
-  { type: "done", declined: false, ms: { first_token: 1, total: 2 } },
 ];
 
 let revoke: ReturnType<typeof vi.fn>;
@@ -58,6 +57,7 @@ beforeEach(async () => {
   ]);
   vi.mocked(api.ask).mockImplementation(async function* () {
     yield* EVENTS;
+    await new Promise(() => {}); // at its end, the answer would open a source by itself
   });
 });
 
@@ -110,12 +110,97 @@ test("words that can't be located leave the page with the quote beside it", asyn
   screen.getByText("These words couldn't be located on the image of this page.");
 });
 
-test("the page still opens if asking for the places fails", async () => {
-  boxes.mockRejectedValue(new api.ApiError(503, "Busy."));
+test("the page still opens if asking for the places fails, and they can be asked for again", async () => {
+  boxes.mockRejectedValueOnce(new api.ApiError(503, "Busy."));
   await start();
   await click(1);
   expect(image()).not.toBeNull();
-  screen.getByText("These words couldn't be located on the image of this page.");
+  screen.getByText("The highlights couldn't be loaded.");
+  expect(screen.queryByText(/couldn't be located/)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await act(async () => {});
+  fireEvent.load(image() as HTMLElement);
+  expect(document.querySelectorAll("mark")).toHaveLength(2);
+  expect(screen.queryByText("The highlights couldn't be loaded.")).toBeNull();
+});
+
+test("a page kept by the browser goes when its filing is gone", async () => {
+  let answer = (_: Error) => {};
+  boxes.mockReturnValue(
+    new Promise((_, reject) => {
+      answer = reject;
+    }),
+  );
+  await start();
+  await click(1);
+  fireEvent.load(image() as HTMLElement);
+  await act(async () => answer(new api.ApiError(404, "No such page.")));
+  expect(image()).toBeNull();
+  screen.getByText("This page is no longer available.");
+  screen.getByText("Net sales ... $ 32,765");
+  expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+});
+
+test("an image that comes after its filing was found to be gone isn't shown", async () => {
+  let late = (_: string) => {};
+  pageImage.mockReturnValue(
+    new Promise((resolve) => {
+      late = resolve;
+    }),
+  );
+  boxes.mockRejectedValue(new api.ApiError(404, "No such page."));
+  await start();
+  await click(1);
+  await act(async () => late("blob:late"));
+  expect(image()).toBeNull();
+  expect(screen.queryByRole("button", { name: "Enlarge" })).toBeNull();
+  expect(revoke).toHaveBeenCalledExactlyOnceWith("blob:late");
+});
+
+test("requests of a citation that is replaced or closed are aborted", async () => {
+  await start();
+  await click(1);
+  const signals = () => [
+    ...pageImage.mock.calls.map(([, , init]) => init?.signal?.aborted),
+    ...boxes.mock.calls.map(([, , , signal]) => signal?.aborted),
+  ];
+  expect(signals()).toEqual([false, false]);
+  await click(2);
+  expect(signals()).toEqual([true, false, true, false]);
+  fireEvent.click(screen.getByRole("button", { name: "Close" }));
+  expect(signals()).toEqual([true, true, true, true]);
+});
+
+test("the whole file name can be seen", async () => {
+  await start();
+  await click(1);
+  const panel = screen.getByRole("complementary", { name: "Source" });
+  expect(within(panel).getByText("a.pdf").title).toBe("a.pdf");
+});
+
+test("the highlighted words are announced beside the chat, and a dialog doesn't repeat them", async () => {
+  await start();
+  await click(1);
+  fireEvent.load(image() as HTMLElement);
+  screen.getByText("Highlighted on the page: Net sales ... $ 32,765");
+  cleanup();
+  screenSize.wide = false;
+  await start();
+  await click(1);
+  fireEvent.load(image() as HTMLElement);
+  screen.getByText("These words are highlighted on the page.");
+});
+
+test("a file dropped on the dialog gets its answer in it, and keeps it in the chat", async () => {
+  screenSize.wide = false;
+  await start();
+  await click(1);
+  const dialog = screen.getByRole<HTMLDialogElement>("dialog", { name: "Source" });
+  const files = [new File(["PK"], "a.zip")];
+  fireEvent.drop(dialog, { dataTransfer: { files, types: ["Files"] } });
+  await within(dialog).findByText("This file is not a PDF.");
+  act(() => dialog.close());
+  within(screen.getByRole("main")).getByText("This file is not a PDF.");
 });
 
 test("a page that is gone keeps the quote", async () => {
@@ -148,7 +233,12 @@ test("an image that can't be decoded doesn't load forever", async () => {
 
 test("a quote that wasn't found opens the page, without looking for it again", async () => {
   await start();
+  await click(1);
+  expect(pageImage.mock.lastCall?.[2]?.cache).not.toBe("no-cache");
+  boxes.mockClear();
   await click(3);
+  // nothing else would notice that the filing is gone
+  expect(pageImage.mock.lastCall?.[2]?.cache).toBe("no-cache");
   expect(image()).not.toBeNull();
   expect(boxes).not.toHaveBeenCalled();
   screen.getByText("made up");
