@@ -47,6 +47,10 @@ REWRITE_PROMPT = (
 logger = logging.getLogger(__name__)
 
 
+class AnswerCut(ProviderUnavailable):
+    """The model stopped before the end of an answer that it had begun."""
+
+
 def answer_messages(question: str, hits: list[Hit]) -> list[dict]:
     passages = "\n\n".join(f"[{n}] {hit.header}\n{hit.text}" for n, hit in enumerate(hits, 1))
     return [
@@ -144,6 +148,9 @@ async def stream_chat(
         known = finish_reason if finish_reason in ("stop", "length", "content_filter") else "other"
         logger.warning("model answered no text, finish_reason %s", known)
         raise ProviderUnavailable("the model answered no text")
+    if finish_reason in ("length", "content_filter"):
+        logger.warning("model answer cut off, finish_reason %s", finish_reason)
+        raise AnswerCut("the model's answer was cut off")
 
 
 async def _lines(response: httpx.Response) -> AsyncIterator[bytes]:

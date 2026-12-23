@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { Citation } from "./answer";
-import { type Document, listDocuments } from "./api";
+import type { Document } from "./api";
 import { type Asked, Chat } from "./Chat";
 import { Documents } from "./Documents";
 import { type Opened, Source } from "./Source";
@@ -11,6 +11,7 @@ export function App() {
   const [unticked, setUnticked] = useState<ReadonlySet<string>>(new Set());
   const [asked, setAsked] = useState<Asked[]>([]);
   const [opened, setOpened] = useState<Opened | null>(null);
+  const [gone, setGone] = useState(0); // how often a question has found a document gone
   const chat = useRef<HTMLElement>(null);
   const documentsPanel = useRef<HTMLElement>(null);
   const documentsButton = useRef<HTMLButtonElement>(null);
@@ -108,6 +109,7 @@ export function App() {
           onUnticked={setUnticked}
           place={place}
           questions={asked.length}
+          gone={gone}
         />
         {!start && (
           <button
@@ -131,8 +133,7 @@ export function App() {
             opened={opened?.citation}
             onOpen={open}
             onAnswered={openFirst}
-            // if this fails, the next question gets the same answer
-            onGone={() => listDocuments().then(setDocuments, () => {})}
+            onGone={() => setGone((gone) => gone + 1)}
           />
         </main>
       )}

@@ -82,6 +82,7 @@ export function Chat(props: Props) {
       const events = ask({
         question,
         history: asked
+          .filter(({ answer }) => answer.state === "done") // a part of one explains nothing
           .map(({ question, answer }) => ({ question, answer: textOf(answer) }))
           .filter(({ answer }) => answer)
           .slice(-HISTORY_TURNS),

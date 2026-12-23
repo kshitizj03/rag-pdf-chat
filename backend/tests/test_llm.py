@@ -455,6 +455,28 @@ async def test_answer_without_text_is_unavailable(scripted, caplog, finish_reaso
     assert_private(error.value, caplog)
 
 
+@pytest.mark.parametrize("done", [True, False])
+@pytest.mark.parametrize("reason", ["length", "content_filter"])
+async def test_an_answer_that_is_cut_off_raises_after_its_text(scripted, caplog, reason, done):
+    url, _ = scripted(200, events(delta(ANSWER), delta("", reason), done=done))
+    pieces = []
+
+    with pytest.raises(llm.AnswerCut) as error:
+        async for piece in llm.stream_chat(MESSAGES, cloudflare(url)):
+            pieces.append(piece)
+
+    assert pieces == [ANSWER]
+    assert logged(caplog) == [("WARNING", f"model answer cut off, finish_reason {reason}")]
+    assert_private(error.value, caplog)
+
+
+@pytest.mark.parametrize("reason", ["stop", "eos", None])
+async def test_any_other_end_is_a_complete_answer(scripted, reason):
+    url, _ = scripted(200, events(delta(ANSWER, reason)))
+
+    assert await collect(cloudflare(url)) == [ANSWER]
+
+
 @pytest.mark.parametrize(
     "code, shown",
     [

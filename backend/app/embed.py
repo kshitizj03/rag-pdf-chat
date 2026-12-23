@@ -9,7 +9,8 @@ import httpx
 from app.config import Settings
 
 BATCH_SIZE = 100  # Cloudflare's limit per request
-TIMEOUT_SECONDS = 30
+TIMEOUT_SECONDS = 30  # without any data
+BATCH_SECONDS = 60  # for a whole batch, retries included
 RETRY_DELAYS = (0.5, 1)  # for 5xx only
 
 logger = logging.getLogger(__name__)
@@ -51,12 +52,17 @@ async def _embed_batch(client: httpx.AsyncClient, url: str, texts: list[str]) ->
     # the default pooling is "mean", which does not match the local model
     body = {"text": texts, "pooling": "cls"}
     try:
-        response = await client.post(url, json=body)
-        for delay in RETRY_DELAYS:
-            if not response.is_server_error:
-                break
-            await asyncio.sleep(delay)
+        # httpx's timeout starts again with every byte, so a trickled reply would never end
+        async with asyncio.timeout(BATCH_SECONDS):
             response = await client.post(url, json=body)
+            for delay in RETRY_DELAYS:
+                if not response.is_server_error:
+                    break
+                await asyncio.sleep(delay)
+                response = await client.post(url, json=body)
+    except TimeoutError:
+        logger.warning("Cloudflare request took too long")
+        raise ProviderUnavailable("Cloudflare took too long") from None
     except httpx.TransportError as error:
         # `from None`: httpx quotes an illegal header value, which would be the token
         logger.warning("Cloudflare request failed: %s", type(error).__name__)

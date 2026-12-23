@@ -14,6 +14,7 @@ import uvicorn
 from app import questions
 from app.config import Settings
 from app.embed import ProviderUnavailable
+from app.llm import AnswerCut
 from tests.test_documents import count
 from tests.test_llm import open_requests
 from tests.test_search import add
@@ -403,8 +404,32 @@ async def test_document_that_expires_during_the_rewrite_is_not_searched(
     follow_up = ASK | {"history": HISTORY}
     response = await client.post("/api/questions", headers=headers, json=follow_up)
 
-    assert parse(response.text)[0][1]["hits"] == []
+    assert response.status_code == 404
+    assert response.json()["detail"] == "No such document."
+    assert len(model.calls) == 1  # the rewrite, and no answer
     assert "secret-passage" not in str(model.calls)
+
+
+async def test_the_documents_that_are_left_are_still_searched(
+    make_client, visitor, fake_ai, make_document, pool, model
+):
+    client = await make_client(**using(fake_ai()))
+    headers, me = await visitor()
+    gone, left = await make_document(me), await make_document(me)
+    await add(pool, gone, (PASSAGE, 0.0))
+    await add(pool, left, ("Revenue was 9 in 2018.", 0.0))
+
+    async def reply(messages):
+        async with pool.connection() as conn:
+            await conn.execute("UPDATE documents SET delete_after = now() WHERE id = %s", [gone])
+        yield "Yes."
+
+    model.reply = reply
+    response = await client.post("/api/questions", headers=headers, json=ASK | {"history": HISTORY})
+
+    events = parse(response.text)
+    assert [hit["document_id"] for hit in events[0][1]["hits"]] == [str(left)]
+    assert events[-1][0] == "done" and len(model.calls) == 2
 
 
 async def test_model_that_is_away_before_the_answer(make_client, visitor, fake_ai, document):
@@ -429,6 +454,25 @@ async def test_model_that_fails_halfway_keeps_the_pieces(make_client, visitor, f
     events = parse(response.text)
     assert text(events).strip() == "one two three"
     assert events[-1][0] == "error" and events[-1][1]["detail"] == UNAVAILABLE
+
+
+async def test_answer_that_is_cut_off_says_so(make_client, visitor, fake_ai, document, model):
+    client = await make_client(**using(fake_ai()))
+    headers, _ = await visitor()
+
+    async def reply(messages):
+        yield "one two"
+        raise AnswerCut("the model's answer was cut off")
+
+    model.reply = reply
+    response = await client.post("/api/questions", headers=headers, json=ASK)
+
+    events = parse(response.text)
+    assert text(events) == "one two" and names(events)[-1] == "error"
+    assert "done" not in names(events)
+    assert events[-1][1]["detail"] == (
+        "The answer was cut off before its end. Ask again, or ask for less at once."
+    )
 
 
 async def test_embedding_that_is_away_is_503(make_client, visitor, fake_ai, document, model):

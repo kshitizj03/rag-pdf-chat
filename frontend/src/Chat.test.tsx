@@ -270,6 +270,24 @@ test("a follow-up sends the last 3 turns", async () => {
   );
 });
 
+test("a follow-up sends only the turns whose answer is complete", async () => {
+  await open(DOCUMENT);
+  let send = script();
+  await put("Finished?");
+  await send(token("Yes."), end(), DONE);
+  send = script();
+  await put("Stopped?");
+  await send(token("It was"));
+  fireEvent.click(button("Stop"));
+  await act(async () => {});
+  send = script();
+  await put("Failed?");
+  await send(token("It is"), { type: "error", detail: "It broke.", request_id: "r1" });
+  script();
+  await put("And before?");
+  expect(ask.mock.calls[3][0].history).toEqual([{ question: "Finished?", answer: "Yes." }]);
+});
+
 test("a refused question stays in the box, with the server's message", async () => {
   await open(DOCUMENT);
   refuse(new api.ApiError(429, "You have asked 20 questions today. Come back tomorrow."));
@@ -508,6 +526,23 @@ test("the only document being gone doesn't lose the question", async () => {
   screen.getByRole("alert");
   screen.getByText("There is no document to search. Upload a PDF first.");
   expect(box().value).toBe("Capex?");
+});
+
+test("an old list after a document was gone doesn't replace a newer one", async () => {
+  await open(DOCUMENT);
+  let late = (_: api.Document[]) => {};
+  listDocuments.mockReturnValueOnce(
+    new Promise((resolve) => {
+      late = resolve;
+    }),
+  );
+  listDocuments.mockResolvedValue([DOCUMENT, { ...DOCUMENT, id: "new", filename: "new.pdf" }]);
+  for (const question of ["One?", "Two?"]) {
+    refuse(new api.ApiError(404, "No such document."));
+    await put(question);
+  }
+  await act(async () => late([DOCUMENT]));
+  screen.getByRole("checkbox", { name: "new.pdf" });
 });
 
 test("an answer that breaks off keeps its text and says why", async () => {
