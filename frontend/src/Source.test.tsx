@@ -58,6 +58,7 @@ beforeEach(async () => {
       delete_after: null,
     },
   ]);
+  vi.mocked(api.deleteDocument).mockReset().mockResolvedValue();
   vi.mocked(api.ask).mockImplementation(async function* () {
     yield* EVENTS;
     await new Promise(() => {}); // at its end, the answer would open a source by itself
@@ -367,4 +368,15 @@ test("says how long to wait when the page limit is reached", async () => {
   screen.getByText(refusal);
   // asking again today can't work
   expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+});
+
+test("closes the source of a document that another tab has deleted", async () => {
+  vi.spyOn(window, "confirm").mockReturnValue(true);
+  await start();
+  await click(1);
+  vi.mocked(api.deleteDocument).mockRejectedValueOnce(new api.ApiError(404, "No such document."));
+  fireEvent.click(screen.getByRole("button", { name: "Delete a.pdf" }));
+  await act(async () => {});
+  expect(image()).toBeNull();
+  screen.getByText("No such document.");
 });

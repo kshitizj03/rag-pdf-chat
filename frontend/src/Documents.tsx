@@ -174,7 +174,10 @@ export function Documents(props: Props) {
     if (window.confirm(`Delete ${filename}?`)) {
       deleteButton.current = button;
       run(`Deleting ${filename}`, async () => {
-        await deleteDocument(id);
+        await deleteDocument(id).catch((error) => {
+          if (error.status === 404) props.onDeleted(id); // deleted in another tab
+          throw error;
+        });
         props.onDeleted(id);
         onDocuments((list) => (list ?? []).filter((item) => item.id !== id));
         setAnnouncement(`Deleted ${filename}`);

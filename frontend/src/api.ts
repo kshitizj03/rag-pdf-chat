@@ -31,6 +31,8 @@ export class ApiError extends Error {
 
 const API = import.meta.env.VITE_API_URL;
 const TOKEN = "visitor-token";
+/** How long a tab waits while another one creates the visitor. */
+const LOCK_WAIT_MS = 10_000;
 /** Only set if the token could not be stored. */
 let unstored: string | undefined;
 
@@ -139,13 +141,29 @@ function newToken(unknown: string | null): Promise<string> {
     store(token);
     return token;
   };
-  // not in every browser, and not on a page served over plain http
-  creating ??= (navigator.locks ? navigator.locks.request("visitor", create) : create()).finally(
-    () => {
-      creating = undefined;
-    },
-  );
+  creating ??= alone(create).finally(() => {
+    creating = undefined;
+  });
   return creating;
+}
+
+/** `create` while no other tab runs it, or all the same if the browser can't arrange that. */
+async function alone(create: () => Promise<string>): Promise<string> {
+  let held = false;
+  try {
+    // not in every browser, and not on a page served over plain http
+    if (!navigator.locks) return await create();
+    // the signal ends the waiting only: a lock that is held stays
+    const signal = AbortSignal.timeout(LOCK_WAIT_MS);
+    return await navigator.locks.request("visitor", { signal }, () => {
+      held = true;
+      return create();
+    });
+  } catch (error) {
+    // refused when site data is blocked, and aborted after the wait. An error of `create` stays
+    if (held || !navigator.locks) throw error;
+    return create();
+  }
 }
 
 async function send(path: string, init: RequestInit, token?: string): Promise<Response> {

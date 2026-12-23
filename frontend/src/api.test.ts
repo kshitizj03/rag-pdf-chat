@@ -197,7 +197,7 @@ test("stopping before the answer starts is not an error of the server", async ()
 test("two tabs create one visitor", async () => {
   // one lock for both, as the browser has: each holder starts when the one before is done
   let last: Promise<unknown> = Promise.resolve();
-  const request = (_: string, hold: () => Promise<unknown>) => {
+  const request = (_: string, __: LockOptions, hold: () => Promise<unknown>) => {
     const mine = last.then(hold);
     last = mine.catch(() => {});
     return mine;
@@ -218,4 +218,57 @@ test("two tabs create one visitor", async () => {
   serve((token) => (token === "Bearer old" ? unauthorized() : json([])));
   await Promise.all([one.listDocuments(), two.listDocuments()]);
   expect(visitorsMade()).toBe(1);
+});
+
+/** A module of its own, in a browser with these locks. */
+async function withLocks(request: (...args: never[]) => Promise<unknown>) {
+  vi.stubGlobal("navigator", { locks: { request } });
+  vi.resetModules();
+  return import("./api");
+}
+
+test("a browser that blocks site data refuses the lock too, and still gets a visitor", async () => {
+  for (const method of ["getItem", "setItem"] as const) {
+    vi.spyOn(Storage.prototype, method).mockImplementation(() => {
+      throw new DOMException("Blocked.", "SecurityError");
+    });
+  }
+  const fresh = await withLocks(() =>
+    Promise.reject(new DOMException("Blocked.", "SecurityError")),
+  );
+  serve(() => json([]));
+  await fresh.listDocuments();
+  await fresh.listDocuments();
+  expect(visitorsMade()).toBe(1);
+});
+
+test("a tab stops waiting for the lock of another after 10 seconds", async () => {
+  const waited = new AbortController();
+  const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(waited.signal);
+  // held elsewhere and never let go
+  const fresh = await withLocks(
+    (_: string, { signal }: LockOptions) =>
+      new Promise((_, reject) => {
+        signal?.addEventListener("abort", () => reject(signal.reason));
+      }),
+  );
+  serve(() => json([]));
+  const list = fresh.listDocuments();
+  expect(timeout).toHaveBeenCalledExactlyOnceWith(10_000);
+  expect(calls).toEqual([]);
+  waited.abort();
+  await list;
+  expect(visitorsMade()).toBe(1);
+});
+
+test("a refusal under the lock is passed on, not tried again without it", async () => {
+  const fresh = await withLocks((_: string, __: LockOptions, hold: () => Promise<unknown>) =>
+    hold(),
+  );
+  vi.stubGlobal("fetch", async (url: string) => {
+    calls.push({ method: "POST", url, token: null, body: null, init: {} });
+    return json({ detail: "Too many.", request_id: "r" }, 429);
+  });
+  await expect(fresh.listDocuments()).rejects.toMatchObject({ status: 429 });
+  expect(calls).toHaveLength(1);
 });
