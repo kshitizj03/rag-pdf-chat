@@ -16,7 +16,7 @@ The model must follow every claim with a short quote. The server checks each one
 | Check | If it fails, the screen says |
 |---|---|
 | The quote is in the passage, word for word | "quote not found" |
-| Every number is in a quote, in the question or in a checked sum | "number not in the source" |
+| Every number is in a quote, in the question or in a checked sum | "1,234: not in source" |
 | Every factual sentence has a source | "no source" |
 
 A calculated figure shows its sum, and the server does the sum again.

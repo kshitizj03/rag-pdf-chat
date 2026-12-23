@@ -170,7 +170,7 @@ While streaming, the server holds back each marker until it is complete, then ch
 | Every piece of the quote is in that passage, word for word and in order, with at most one line of text skipped between pieces. Spacing and typographic differences are ignored, and a number must match a whole number | A numbered citation. Clicking it opens the page with each piece highlighted |
 | A piece is missing | The claim is marked "quote not found" |
 | The sum uses at least two quoted numbers, and the server gets the same result. Results of earlier checked sums and the constants 1, 2, 100 and 365 are allowed too | Marked "calculated", with the sum shown |
-| A number is in none of the quotes so far, the visitor's questions or the passage headers, even after allowing for units ("$8.7 billion" for 8,709 in millions), and isn't a checked sum. A year may also come from the text of a cited passage | Marked "number not in the source" |
+| A number is in none of the quotes so far, the visitor's questions or the passage headers, even after allowing for units ("$8.7 billion" for 8,709 in millions), and isn't a checked sum. A year may also come from the text of a cited passage | Marked "not in source", with the number |
 | A factual sentence has no marker | Marked "no source" |
 
 If the documents don't contain the answer, the reply says so and shows no citations.
