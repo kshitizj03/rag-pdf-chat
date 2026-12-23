@@ -202,11 +202,9 @@
   mark {
     position: absolute;
     mix-blend-mode: multiply;
-    background: var(--color-marker);
-    /* the line is for those who can't see the yellow well */
-    box-shadow:
-      0 0 0 3px var(--color-marker),
-      0 2px 0 3px #8a6d00;
+    /* The line is for those who can't see the yellow well. It stays inside the box, below the
+       letters: outside it would cross out the next line of a tightly set page. */
+    background: linear-gradient(to top, #8a6d00 max(1px, 12%), var(--color-marker) 0);
     transform-origin: left;
     scroll-margin: 1.5rem;
 
