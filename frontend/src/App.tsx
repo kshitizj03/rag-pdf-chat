@@ -4,15 +4,16 @@ import type { Document } from "./api";
 import { type Asked, Chat } from "./Chat";
 import { Documents } from "./Documents";
 import { type Opened, Source } from "./Source";
-import { ExamplePage, Start } from "./Start";
+import { ExamplePage, Start, TryAgain } from "./Start";
 import { playSample, type Sample } from "./samples";
 import { SERVER_NEWS, useServer } from "./server";
 
 export function App() {
   const wide = useWide();
-  const server = useServer();
+  const [server, askServer] = useServer();
   const [documents, setDocuments] = useState<Document[] | null>(null);
   const [unticked, setUnticked] = useState<ReadonlySet<string>>(new Set());
+  const [draft, setDraft] = useState("");
   const [asked, setAsked] = useState<Asked[]>([]);
   const [opened, setOpened] = useState<Opened | null>(null);
   const [gone, setGone] = useState(0); // how often a question has found a document gone
@@ -23,7 +24,23 @@ export function App() {
   // Until the first question or upload, which the example reports aren't. It doesn't come back when
   // the last document is gone: the question and the answers have to stay.
   const [start, setStart] = useState(true);
-  if (start && (asked.length || documents?.some(({ shared }) => !shared))) setStart(false);
+  const [askNow, setAskNow] = useState(false);
+  const [left, setLeft] = useState<Element | null>(null); // what had the focus on the start screen
+  function leave() {
+    setStart(false);
+    setLeft(document.activeElement);
+  }
+  if (start && (asked.length || documents?.some(({ shared }) => !shared))) leave();
+  useEffect(() => {
+    if (!left || left.isConnected || document.activeElement !== document.body) return;
+    const same =
+      left.closest(".question-box") &&
+      chat.current?.querySelector<HTMLElement>(`.question-box ${left.tagName}`);
+    (same || chat.current)?.focus();
+    if (left instanceof HTMLTextAreaElement && same instanceof HTMLTextAreaElement) {
+      same.setSelectionRange(left.selectionStart, left.selectionEnd);
+    }
+  }, [left]);
   useEffect(() => {
     // the first upload has just closed the drawer around its button
     if (!start && !wide && documentsPanel.current?.contains(document.activeElement)) {
@@ -52,6 +69,11 @@ export function App() {
   }
   // as a dialog it would take the focus, for something the reader hasn't asked for
   if (!wide && opened?.unasked) setOpened(null);
+
+  function tryAgain() {
+    chat.current?.focus({ preventScroll: true }); // the button goes away
+    askServer();
+  }
 
   function close() {
     setOpened(null);
@@ -86,7 +108,19 @@ export function App() {
             </button>
           )}
         </header>
-        {start && <Start onPick={play} />}
+        {start && (
+          <Start
+            ref={chat}
+            documents={documents}
+            draft={draft}
+            onDraft={setDraft}
+            onAsk={() => {
+              setAskNow(true);
+              leave();
+            }}
+            onPick={play}
+          />
+        )}
         <aside
           ref={documentsPanel}
           id="documents-panel"
@@ -133,19 +167,23 @@ export function App() {
           )}
         </aside>
         {start && SERVER_NEWS[server] && (
-          <p className="sticky bottom-0 mt-auto border-t border-line bg-paper px-4 py-2.5 text-[0.9375rem] text-pretty wide:px-11">
-            {SERVER_NEWS[server]}
-          </p>
+          <div className="sticky bottom-0 mt-auto border-t border-line bg-paper px-4 py-2.5 text-sm text-pretty wide:px-11">
+            {SERVER_NEWS[server]} {server === "away" && <TryAgain onClick={tryAgain} />}
+          </div>
         )}
       </div>
       <p id="server-news" aria-live="polite" className="sr-only">
         {SERVER_NEWS[server]}
       </p>
       {!start && (
-        <main ref={chat} className="flex min-h-0 min-w-0 flex-col [grid-area:chat]">
+        <main ref={chat} tabIndex={-1} className="flex min-h-0 min-w-0 flex-col [grid-area:chat]">
           <div ref={setChatPlace} />
           <Chat
             server={server}
+            onTryAgain={tryAgain}
+            draft={draft}
+            onDraft={setDraft}
+            askNow={askNow}
             documents={documents}
             unticked={unticked}
             asked={asked}

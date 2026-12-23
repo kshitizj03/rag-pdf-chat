@@ -1,11 +1,4 @@
-import {
-  type Dispatch,
-  type KeyboardEvent,
-  type SetStateAction,
-  useEffect,
-  useRef,
-  useState,
-} from "react";
+import { type Dispatch, type SetStateAction, useEffect, useRef, useState } from "react";
 import {
   type Answer,
   applyEvent,
@@ -18,12 +11,12 @@ import {
 } from "./answer";
 import { ApiError, ask, type Document, type Turn } from "./api";
 import { describe, progress } from "./Documents";
-import { SampleList } from "./Start";
+import { QuestionBox } from "./QuestionBox";
+import { SampleList, TryAgain } from "./Start";
 import { canBeAsked, exampleReports, SAMPLES, type Sample } from "./samples";
 import { SERVER_NEWS, type Server } from "./server";
 
 const HISTORY_TURNS = 3;
-const MAX_QUESTION = 500;
 
 export type Asked = {
   question: string;
@@ -40,6 +33,12 @@ type Citing = {
 
 type Props = Citing & {
   server: Server;
+  /** Asks the server again after it was given up. */
+  onTryAgain: () => void;
+  draft: string;
+  onDraft: Dispatch<SetStateAction<string>>;
+  /** The draft has been sent already, on the start screen. */
+  askNow: boolean;
   /** null until the first list */
   documents: Document[] | null;
   unticked: ReadonlySet<string>;
@@ -54,9 +53,8 @@ type Props = Citing & {
 
 export function Chat(props: Props) {
   const { server, unticked, asked, onAsked, onGone, onAnswered, onSample, ...rest } = props;
-  const { documents: list, ...citing } = rest;
+  const { onTryAgain, draft, onDraft, askNow, documents: list, ...citing } = rest;
   const documents = list ?? [];
-  const [draft, setDraft] = useState("");
   const [error, setError] = useState("");
   const [away, setAway] = useState(false); // a limit is reached, or the server or its model is away
   const running = useRef<AbortController>(null);
@@ -84,8 +82,7 @@ export function Chat(props: Props) {
 
   async function submit() {
     const question = draft.trim();
-    if (!question || streaming || searched.length === 0) return;
-    setDraft("");
+    onDraft("");
     const history = asked
       .filter(({ answer }) => answer.state === "done") // a part of one explains nothing
       .filter(
@@ -96,8 +93,13 @@ export function Chat(props: Props) {
       .map(({ question, answer }) => ({ question, answer: textOf(answer) }))
       .filter(({ answer }) => answer)
       .slice(-HISTORY_TURNS);
-    if (!(await send(question, history, searched))) setDraft((draft) => draft || question);
+    if (!(await send(question, history, searched))) onDraft((draft) => draft || question);
   }
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: once, when the chat appears
+  useEffect(() => {
+    if (askNow) submit();
+  }, []);
 
   /** False if the question was refused. */
   async function send(question: string, history: Turn[], searched: Document[]): Promise<boolean> {
@@ -177,12 +179,6 @@ export function Chat(props: Props) {
   function stop() {
     running.current?.abort();
     changeAnswer((answer) => ({ ...answer, state: "stopped" }));
-  }
-
-  function onKeyDown(event: KeyboardEvent) {
-    if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
-    event.preventDefault();
-    submit();
   }
 
   return (
@@ -286,33 +282,24 @@ export function Chat(props: Props) {
               {offer}
             </section>
           )}
-          <div className="question-box flex items-end gap-2 rounded-[11px] border-[1.5px] border-muted p-2">
-            <textarea
-              rows={1}
-              aria-label="Your question"
-              aria-describedby="searched"
-              placeholder="Ask a question"
-              maxLength={MAX_QUESTION}
-              className="field-sizing-content max-h-40 min-w-0 grow resize-none px-2 py-2 placeholder:text-muted focus:outline-none"
-              value={draft}
-              onChange={(event) => setDraft(event.target.value)}
-              onKeyDown={onKeyDown}
-            />
-            {/* one button, so that the focus stays when it changes */}
-            <button
-              type="button"
-              className="button"
-              aria-disabled={!streaming && (!draft.trim() || searched.length === 0)}
-              // the second click of a double click would stop the answer
-              onClick={(event) => (streaming ? event.detail < 2 && stop() : submit())}
-            >
-              {streaming ? "Stop" : "Ask"}
-            </button>
+          <QuestionBox
+            label="Your question"
+            placeholder="Ask a question"
+            describedBy="searched"
+            draft={draft}
+            onDraft={onDraft}
+            ready={searched.length > 0}
+            onSubmit={submit}
+            streaming={streaming}
+            onStop={stop}
+          />
+          <div className="mt-2 text-sm text-muted">
+            <span id="searched">
+              {SERVER_NEWS[server] ||
+                (list ? whatIsSearched(list, searched.length) : "The documents aren't loaded yet.")}
+            </span>{" "}
+            {server === "away" && <TryAgain onClick={onTryAgain} />}
           </div>
-          <p id="searched" className="mt-2 text-sm text-muted">
-            {SERVER_NEWS[server] ||
-              (list ? whatIsSearched(list, searched.length) : "The documents aren't loaded yet.")}
-          </p>
         </div>
       </div>
     </>

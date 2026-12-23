@@ -12,6 +12,9 @@ import type { Server } from "./server";
 
 const POLL_MS = 2000;
 const MAX_MB = Number(import.meta.env.VITE_MAX_UPLOAD_MB);
+const FATE =
+  "Passages are sent to Cloudflare to be processed. Files are deleted from our database after 24" +
+  " hours, or at once when you delete them. Your browser may keep page images for up to a day.";
 const WAIT = "Wait until the last upload or deletion is finished.";
 
 type Props = {
@@ -318,11 +321,19 @@ export function Documents(props: Props) {
           document.body,
         )}
         {!hidden && problem}
-        <p id="upload-notice" className="max-w-[36rem] text-sm text-muted">
-          Or drop one anywhere on this page, up to {MAX_MB} MB. Use public documents only: passages
-          are sent to Cloudflare to be processed. Files are deleted from our database after 24
-          hours, or at once when you delete them. Your browser may keep page images for up to a day.
-        </p>
+        <div id="upload-notice" className="max-w-[36rem] text-sm text-muted">
+          Or drop one anywhere on this page, up to {MAX_MB} MB. Use public documents only.{" "}
+          {start ? (
+            <details>
+              <summary className="w-fit cursor-pointer underline-offset-4 hover:underline">
+                What happens to my file?
+              </summary>
+              {FATE}
+            </details>
+          ) : (
+            FATE
+          )}
+        </div>
       </div>
     </section>
   );

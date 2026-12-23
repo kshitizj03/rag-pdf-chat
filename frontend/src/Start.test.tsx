@@ -371,3 +371,199 @@ test("the start screen stays although example reports exist, until the first upl
   expect(headline()).toBeNull();
   screen.getByRole("checkbox", { name: "mine.pdf" });
 });
+
+const main = () => screen.getByRole("main");
+const box = () => screen.getByRole<HTMLTextAreaElement>("textbox");
+const type = (value: string) => fireEvent.change(box(), { target: { value } });
+
+test("asks again after giving up when the visitor wants it", async () => {
+  await open();
+  await wait(120_000);
+  button("Try again").focus();
+  fireEvent.click(button("Try again"));
+  expect(visible(STARTING)).toHaveLength(1);
+  expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  expect(document.activeElement).toBe(main());
+  await wait(120_000);
+  expect(visible(AWAY)).toHaveLength(1);
+
+  await pick(0); // the chat has the button too
+  serve();
+  fireEvent.click(button("Try again"));
+  await wait();
+  screen.getByRole("checkbox", { name: REPORT.filename });
+  expect(screen.queryByText(AWAY)).toBeNull();
+});
+
+test.each([
+  ["the tab is looked at again", () => fireEvent(document, new Event("visibilitychange"))],
+  ["the browser is online again", () => fireEvent(window, new Event("online"))],
+])("asks once more after giving up when %s", async (_, happens) => {
+  await open();
+  await wait(120_000);
+  const { length } = calls;
+  happens();
+  await wait(60_000);
+  expect(calls).toHaveLength(length + 1);
+  expect(visible(AWAY)).toHaveLength(1);
+  serve();
+  happens();
+  await wait();
+  expect(screen.queryByText(AWAY)).toBeNull();
+  expect(button("Upload a PDF").ariaDisabled).toBe("false");
+});
+
+/** Shows the start screen, and later an own document from an earlier visit. */
+async function openBeforeOwnDocument() {
+  serve();
+  let arrive = (_: Response) => {};
+  answers["/api/documents"] = () =>
+    new Promise((resolve) => {
+      arrive = resolve;
+    });
+  await open();
+  return () => act(async () => arrive(json([UPLOAD, REPORT])));
+}
+
+test("the focus moves on when the start screen goes away by itself", async () => {
+  const arrive = await openBeforeOwnDocument();
+  sample(1).focus();
+  await arrive();
+  expect(headline()).toBeNull();
+  expect(document.activeElement).toBe(main());
+});
+
+test("a question half typed on the start screen goes on in the chat", async () => {
+  const arrive = await openBeforeOwnDocument();
+  box().focus();
+  type("What is");
+  box().setSelectionRange(4, 4);
+  await arrive();
+  expect(headline()).toBeNull();
+  expect(box().value).toBe("What is");
+  expect(box().selectionStart).toBe(4);
+  expect(document.activeElement).toBe(box());
+});
+
+test("the focus stays on the page when nothing on the start screen had it", async () => {
+  const arrive = await openBeforeOwnDocument();
+  await arrive();
+  expect(document.activeElement).toBe(document.body);
+});
+
+test("a visitor's own question can be asked on the start screen", async () => {
+  serve(...LIVE);
+  const others = [1, 2, 3, 4].map((n) => ({ ...REPORT, id: `r${n}`, filename: `r${n}.pdf` }));
+  answers["/api/documents"] = () => json([REPORT, ...others]);
+  await open();
+  expect(document.activeElement).toBe(document.body);
+  expect(box().placeholder).toBe("Ask your own question about the five reports");
+  screen.getByRole("textbox", { name: "Ask your own question about the five reports" });
+  expect(box().maxLength).toBe(500);
+  expect(button("Ask").ariaDisabled).toBe("true");
+  box().focus();
+  type("What did 3M sell?");
+  fireEvent.keyDown(box(), { key: "Enter", shiftKey: true });
+  await wait();
+  expect(asked()).toEqual([]);
+  fireEvent.keyDown(box(), { key: "Enter" });
+  await wait();
+  expect(asked()).toEqual([
+    {
+      question: "What did 3M sell?",
+      history: [],
+      document_ids: [REPORT, ...others].map(({ id }) => id),
+    },
+  ]);
+  expect(headline()).toBeNull();
+  screen.getByRole("heading", { name: "What did 3M sell?" });
+  within(screen.getByRole("article")).getByText("Live words.");
+  expect(box().value).toBe("");
+  expect(document.activeElement).toBe(box());
+});
+
+test("asked with the button, the focus stays on it, and the first source opens", async () => {
+  serve(["citation", { ...FIRST, recorded: undefined }], ...LIVE);
+  await open();
+  type("What did 3M sell?");
+  button("Ask").focus();
+  fireEvent.click(button("Ask"));
+  await wait();
+  expect(document.activeElement).toBe(button("Ask"));
+  within(screen.getByRole("complementary", { name: "Source" })).getByRole("heading", {
+    name: `Page ${FIRST?.page}`,
+  });
+});
+
+test("a refused question from the start screen stays in the box", async () => {
+  serve();
+  answers["/api/questions"] = () => json({ detail: "Daily limit." }, 429);
+  await open();
+  await put("Capex?");
+  expect(screen.getByRole("alert").textContent).toBe("Daily limit.");
+  expect(box().value).toBe("Capex?");
+  screen.getByRole("list", { name: "Sample questions" });
+});
+
+test("while the server starts, a question can be typed but not asked", async () => {
+  await open();
+  await wait(2000);
+  screen.getByRole("textbox", {
+    name: "Ask your own question about these reports",
+    description: STARTING,
+  });
+  type("Capex?");
+  expect(button("Ask").ariaDisabled).toBe("true");
+  fireEvent.click(button("Ask"));
+  await wait();
+  expect(headline()).not.toBeNull();
+  await pick(0);
+  expect(box().value).toBe("Capex?");
+});
+
+test("without an example report there is no question box to start with", async () => {
+  serve();
+  answers["/api/documents"] = () => json([]);
+  await open();
+  expect(headline()).not.toBeNull();
+  expect(screen.queryByRole("textbox")).toBeNull();
+});
+
+test("no sample is offered while an answer runs, which would lose its place", async () => {
+  serve();
+  await open();
+  await pick(0);
+  answers["/api/questions"] = () => new Promise(() => {});
+  fireEvent.click(button("Ask it live"));
+  await wait();
+  button("Stop");
+  expect(screen.queryByRole("list", { name: "Sample questions" })).toBeNull();
+});
+
+test("a tab that is hidden or has its server doesn't ask for it", async () => {
+  await open();
+  await wait(120_000);
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+  const { length } = calls;
+  fireEvent(document, new Event("visibilitychange"));
+  await wait();
+  expect(calls).toHaveLength(length);
+  hidden.mockReturnValue(false);
+  serve();
+  fireEvent(document, new Event("visibilitychange"));
+  await wait();
+  const before = calls.length;
+  fireEvent(document, new Event("visibilitychange"));
+  await wait();
+  expect(calls).toHaveLength(before);
+});
+
+test("without any example report, no sample can be asked live", async () => {
+  serve();
+  answers["/api/documents"] = () => json([UPLOAD]);
+  await open();
+  answers["/api/questions"] = () => json({ detail: "Daily limit." }, 429);
+  await put("Capex?");
+  await pick(TESLA);
+  expect(button("Ask it live").ariaDisabled).toBe("true");
+});

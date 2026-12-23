@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { isAwake } from "./api";
 
-/** "away" once it hasn't answered for two minutes. Nothing asks it again after that. */
+/** "away" once it hasn't answered for two minutes. */
 export type Server = "checking" | "starting" | "ready" | "away";
 
 const SLOW_MS = 2000; // awake, it answers sooner
@@ -17,9 +17,12 @@ export const SERVER_NEWS: Record<Server, string> = {
   away: "Live questions aren't available right now. The sample questions still work.",
 };
 
-/** The free host stops the server when nobody visits. Asking wakes it. */
-export function useServer(): Server {
+/** The free host stops the server when nobody visits. Asking wakes it. Call `ask` to begin anew. */
+export function useServer(): [server: Server, ask: () => void] {
   const [server, setServer] = useState<Server>("checking");
+  const [round, setRound] = useState(0);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: every round asks from the beginning
   useEffect(() => {
     const asking = new AbortController();
     const { signal } = asking;
@@ -46,6 +49,24 @@ export function useServer(): Server {
       clearTimeout(slow);
       clearTimeout(end);
     };
-  }, []);
-  return server;
+  }, [round]);
+
+  // once more when the visitor comes back, without another word if it's still away
+  useEffect(() => {
+    if (server !== "away") return;
+    const asking = new AbortController();
+    const { signal } = asking;
+    async function ask() {
+      if (!document.hidden && (await isAwake(signal)) && !signal.aborted) setServer("ready");
+    }
+    document.addEventListener("visibilitychange", ask, { signal });
+    window.addEventListener("online", ask, { signal });
+    return () => asking.abort();
+  }, [server]);
+
+  const askAnew = () => {
+    setServer("starting");
+    setRound((round) => round + 1);
+  };
+  return [server, askAnew];
 }

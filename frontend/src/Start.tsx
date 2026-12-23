@@ -1,14 +1,29 @@
-import { useState } from "react";
+import { type Ref, useState } from "react";
 import { firstFound } from "./answer";
+import type { Document } from "./api";
+import { QuestionBox } from "./QuestionBox";
 import { Marks } from "./Source";
-import { playSample, SAMPLES, type Sample } from "./samples";
+import { exampleReports, playSample, SAMPLES, type Sample } from "./samples";
 
 type Picking = { onPick: (sample: Sample) => void };
 
+type Props = Picking & {
+  ref: Ref<HTMLElement>;
+  documents: Document[] | null;
+  draft: string;
+  onDraft: (draft: string) => void;
+  onAsk: () => void;
+};
+
+const NUMBERS = ["", "", "two ", "three ", "four ", "five ", "six ", "seven ", "eight ", "nine "];
+
 /** What a new visitor sees, above the upload. */
-export function Start({ onPick }: Picking) {
+export function Start({ ref, documents, draft, onDraft, onAsk, onPick }: Props) {
+  const count = exampleReports(documents).length;
+  const reports = `${NUMBERS[count] ?? `${count} `}${count === 1 ? "report" : "reports"}`;
+  const label = `Ask your own question about ${count ? "the" : "these"} ${reports}`;
   return (
-    <main className="px-4 pt-6 wide:px-11 wide:pt-5">
+    <main ref={ref} tabIndex={-1} className="px-4 pt-6 wide:px-11 wide:pt-5">
       <h2 className="max-w-[37.5rem] font-serif text-[2.75rem] leading-[1.08] tracking-[-0.015em] wide:text-[4.125rem]">
         Ask a PDF, then <span className="band">check the answer on its page</span>
       </h2>
@@ -17,6 +32,19 @@ export function Start({ onPick }: Picking) {
         highlighted. Try a question:
       </p>
       <SampleList samples={SAMPLES} onPick={onPick} />
+      {(count > 0 || !documents) && (
+        <div className="mt-4">
+          <QuestionBox
+            label={label}
+            placeholder={label}
+            describedBy="server-news"
+            draft={draft}
+            onDraft={onDraft}
+            ready={count > 0}
+            onSubmit={onAsk}
+          />
+        </div>
+      )}
     </main>
   );
 }
@@ -42,6 +70,12 @@ export function SampleList({ samples, onPick }: Picking & { samples: Sample[] })
     </ul>
   );
 }
+
+export const TryAgain = ({ onClick }: { onClick: () => void }) => (
+  <button type="button" className="cursor-pointer underline" onClick={onClick}>
+    Try again
+  </button>
+);
 
 const EXAMPLE = firstFound(playSample(SAMPLES[0]));
 
