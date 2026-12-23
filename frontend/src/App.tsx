@@ -167,7 +167,7 @@ export function App() {
           )}
         </aside>
         {start && SERVER_NEWS[server] && (
-          <div className="sticky bottom-0 mt-auto border-t border-line bg-paper px-4 py-2.5 text-sm text-pretty wide:px-11">
+          <div className="sticky bottom-0 mt-auto border-t border-line bg-paper px-4 py-2.5 text-sm text-pretty wide:pr-2 wide:pl-11">
             {SERVER_NEWS[server]} {server === "away" && <TryAgain onClick={tryAgain} />}
           </div>
         )}

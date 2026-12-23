@@ -322,7 +322,7 @@ export function Documents(props: Props) {
         )}
         {!hidden && problem}
         <div id="upload-notice" className="max-w-[36rem] text-sm text-muted">
-          Or drop one anywhere on this page, up to {MAX_MB} MB. Use public documents only.{" "}
+          Or drop one on this page, up to {MAX_MB} MB. Use public documents only.{" "}
           {start ? (
             <details>
               <summary className="w-fit cursor-pointer underline-offset-4 hover:underline">

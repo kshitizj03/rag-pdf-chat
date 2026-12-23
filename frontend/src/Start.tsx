@@ -27,7 +27,7 @@ export function Start({ ref, documents, draft, onDraft, onAsk, onPick }: Props) 
       <h2 className="max-w-[37.5rem] font-serif text-[2.75rem] leading-[1.08] tracking-[-0.015em] wide:text-[4.125rem]">
         Ask a PDF, then <span className="band">check the answer on its page</span>
       </h2>
-      <p className="mt-5 mb-6 max-w-[32.5rem] text-[1.0625rem] text-pretty text-muted">
+      <p className="mt-4 mb-5 max-w-[32.5rem] text-[1.0625rem] text-pretty text-muted">
         Every quote in an answer is looked up in the document and opens the page with its words
         highlighted. Try a question:
       </p>

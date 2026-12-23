@@ -48,6 +48,10 @@
 }
 
 @layer base {
+  html {
+    scroll-padding-bottom: 5rem; /* the news about the server lies over the start screen's end */
+  }
+
   body {
     scrollbar-color: var(--color-muted) transparent;
     @apply bg-paper font-sans text-ink;
