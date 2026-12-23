@@ -103,20 +103,22 @@ def _locate(
             first, last = at[start], at[end - 1] + 1
             if not _cuts(text, first) and not _cuts(text, last):
                 if following is None:
-                    places.append((start, (first, last), None))
+                    places.append((start, (first, last), None, end))
                 else:
                     i = bisect_left(following, end, key=lambda place: place[0])
                     if i == len(following):
                         break
                     skipped = lines[following[i][0]] - lines[end - 1] - 1
                     if max_skipped_lines is None or skipped <= max_skipped_lines:
-                        places.append((start, (first, last), following[i]))
+                        # the earliest place that follows also leads to the earliest end
+                        places.append((start, (first, last), following[i], following[i][3]))
             start = body.find(piece, start + 1)
         if not places:
             return None
         following = places
 
-    spans, place = [], following[0]
+    # The pieces that stand closest together: in a table, the label of the figure's own row
+    spans, place = [], min(following, key=lambda place: place[3] - place[0])
     while place:
         spans.append(place[1])
         place = place[2]
