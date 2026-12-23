@@ -350,7 +350,6 @@ day.
 | A slow worker can't overwrite | Test: let its lease expire, let another worker finish, then let the first one try to write |
 | Visitors can't see each other's documents | Test: every document and question route with a second visitor's token |
 | Limits work | Test: request number limit + 1 is refused, including when requests arrive together |
-| Many users at once | Load script with a fake 3-second model at 1, 10 and 50 users: time to first word and total time, v1 against v2. Both run in the same container size, 1 CPU and 2 GB. v2 is also measured at the live host's size, a tenth of a CPU and 512 MB. *Target: 10 simultaneous answers in under 5 seconds, where v1 took 12 seconds for 4* |
 | Quotes are checked and highlighted right | Tests on quotes, table rows, units and sums. 33 real answers were replayed after the checks were tightened. In the first real run, 51 highlights were compared with the page by eye |
 | The demo works | After each deploy and once a day: ask one question on the live site and require a checked citation |
 
@@ -478,7 +477,8 @@ page image and its highlight boxes were requested together, again and again:
 | Peak memory, including page cache | 293 MB | 331 MB |
 
 With nothing else going on, the first words took 0.3 to 0.4 s and a page image 0.5 to 0.6 s. The very first image after a start took 5.2 s,
-because the PDF child has to start. There was one round of requests at a time. Many users at once are part of the load test.
+because the PDF child has to start. There was one round of requests at a time. Many users at once were not measured: this is a
+portfolio demo with small daily limits, not a service for a crowd.
 
 **How far the models go.** With 10 passages in the prompt, a question cost 48 neurons in the trial below, so the 100 model calls a day need
 about half of the allowance. The rest is an estimate. Preparing a 300-page upload costs about 400, and one at the limit of 1,000 passages about 940. The
@@ -557,7 +557,7 @@ Each step ends with something that works and is merged. The live link comes thir
    streaming, Neon, and embedding, reranking and chat on Workers AI, called from Render. Done 2026-12-22.
 1. **Foundation:** tag v1, new database, upload, worker, crash tests, CI. Done 2026-12-22.
 2. **Ask and cite:** passages, merged search, checked citations, page highlights, the new screen. Done 2026-12-23.
-3. **Launch:** limits, load test, deployment, daily check. The project can be shown from here on. Built 2026-12-23, not live:
+3. **Launch:** limits, deployment, daily check. The project can be shown from here on. Built 2026-12-23, not live:
    - Done: five demo filings, sample questions with recorded answers, and a real highlighted page on the start screen.
    - Done: the worker polls rarely when idle and is woken by an upload, so that the database can sleep.
    - Changed: lower fixed limits instead of a shared daily model budget, and a limit on page images.
