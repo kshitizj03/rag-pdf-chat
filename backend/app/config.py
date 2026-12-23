@@ -1,10 +1,13 @@
 from functools import lru_cache
 from typing import Literal
 
-from pydantic_settings import BaseSettings
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
+    # compose passes a value that isn't set as an empty one
+    model_config = SettingsConfigDict(env_ignore_empty=True)
+
     database_url: str
     site_origin: str = "http://localhost:3000"
     ip_salt: str = "dev"
@@ -19,6 +22,9 @@ class Settings(BaseSettings):
     uploads_per_visitor: int = 2
     uploads_per_ip: int = 4
     uploads_per_day: int = 10
+    questions_per_visitor: int = 20
+    questions_per_ip: int = 40
+    model_calls_per_day: int = 100  # the whole site, a follow-up question takes two
     lease_seconds: int = 60
     max_attempts: int = 3
     pages_per_batch: int = 10

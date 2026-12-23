@@ -6,7 +6,6 @@ import os
 import signal
 import tempfile
 import time
-import traceback
 from pathlib import Path
 
 from psycopg_pool import AsyncConnectionPool
@@ -14,6 +13,7 @@ from psycopg_pool import AsyncConnectionPool
 from app.config import Settings, get_settings
 from app.db import migrate, open_pool
 from app.embed import ProviderUnavailable, embed
+from app.logs import describe, set_up_logging
 from app.passages import Passage, split_page
 from app.pdf import TOO_MUCH_TEXT, BadPdf, PdfReader
 from app.queue import (
@@ -34,13 +34,6 @@ PROVIDER_RETRY_SECONDS = 900
 ERROR_RETRY_SECONDS = 5
 
 log = logging.getLogger(__name__)
-
-
-def _describe(error: Exception) -> str:
-    """Type and place only: the message of a database error can quote the visitor's text."""
-    frames = traceback.extract_tb(error.__traceback__)
-    places = " > ".join(f"{Path(frame.filename).name}:{frame.lineno}" for frame in frames)
-    return f"{type(error).__name__} at {places}"
 
 
 async def _read(reader: PdfReader, method, *args):
@@ -111,7 +104,7 @@ async def _keep_lease(pool: AsyncConnectionPool, lease: Lease, seconds: int) -> 
         except LeaseLost:
             raise
         except Exception as error:
-            log.warning("document %s: no renewal: %s", lease.document_id, _describe(error))
+            log.warning("document %s: no renewal: %s", lease.document_id, describe(error))
 
 
 async def _save_while_leased(
@@ -137,7 +130,7 @@ async def _put_back(pool: AsyncConnectionPool, lease: Lease) -> None:
         await retry_later(pool, lease, 0, count_attempt=False)
         log.info("document %s postponed: the worker is stopping", lease.document_id)
     except Exception as error:  # the lease will run out
-        log.warning("document %s not put back: %s", lease.document_id, _describe(error))
+        log.warning("document %s not put back: %s", lease.document_id, describe(error))
 
 
 async def _claim(pool: AsyncConnectionPool, settings: Settings) -> Lease | None:
@@ -148,7 +141,7 @@ async def _claim(pool: AsyncConnectionPool, settings: Settings) -> Lease | None:
     except asyncio.CancelledError:
         await asyncio.wait({call})
         if error := call.exception():
-            log.warning("worker: %s", _describe(error))
+            log.warning("worker: %s", describe(error))
         elif lease := call.result():
             await _put_back(pool, lease)
         raise
@@ -177,7 +170,7 @@ async def process(
         except Exception as error:
             # Never repeat a failed save here: it may have been committed. Whoever claims the
             # document next continues from the progress in the database.
-            log.warning("document %s postponed: %s", document_id, _describe(error))
+            log.warning("document %s postponed: %s", document_id, describe(error))
             await retry_later(pool, lease, ERROR_RETRY_SECONDS, count_attempt=True)
     except LeaseLost:
         log.info("document %s was deleted or taken over", document_id)
@@ -224,7 +217,7 @@ async def run(settings: Settings) -> None:
                 except ProviderUnavailable as error:
                     log.warning("worker: model provider still away: %s", error)
                 except Exception as error:  # the database is away
-                    log.error("worker: %s", _describe(error))
+                    log.error("worker: %s", describe(error))
                     lease = None
                 if lease is None:
                     await asyncio.sleep(IDLE_SECONDS)
@@ -235,13 +228,7 @@ async def run(settings: Settings) -> None:
 
 
 async def main() -> None:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    # at INFO it logs full URLs, which contain the Cloudflare account id
-    logging.getLogger("httpx").setLevel(logging.WARNING)
-    # its warnings can carry a database error's message, which can quote a row. The pool's say
-    # that the database can't be reached
-    logging.getLogger("psycopg").setLevel(logging.ERROR)
-    logging.getLogger("psycopg.pool").setLevel(logging.WARNING)
+    set_up_logging()
     await run(get_settings())
     # a thread that still splits or embeds can't be stopped, and a normal exit would wait for it
     os._exit(0)
