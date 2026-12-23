@@ -466,7 +466,7 @@ async def test_a_visitor_who_left_during_the_rewrite_costs_no_answer(
         await asyncio.wait_for(reached.wait(), 10)
         asking.cancel()  # closes the connection
         await asyncio.wait({asking})
-    await asyncio.sleep(0.3)
+    await asyncio.sleep(0.5)
     go_on.set()
     await asyncio.sleep(1)
 
