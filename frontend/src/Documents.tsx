@@ -13,8 +13,9 @@ import type { Server } from "./server";
 const POLL_MS = 2000;
 const MAX_MB = Number(import.meta.env.VITE_MAX_UPLOAD_MB);
 const FATE =
-  "Passages are sent to Cloudflare to be processed. Files are deleted from our database after 24" +
-  " hours, or at once when you delete them. Your browser may keep page images for up to a day.";
+  "Passages are sent to Cloudflare to be processed. Files can't be opened after 24 hours and are" +
+  " deleted the next time the server runs, or at once when you delete them. Your browser may keep" +
+  " page images for up to a day.";
 const WAIT = "Wait until the last upload or deletion is finished.";
 
 type Props = {

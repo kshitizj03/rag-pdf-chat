@@ -212,7 +212,7 @@ A "How this was found" panel shows the passages searched, their rank at each ste
 └───────────────────┴───────────────────────────────┴──────────────────────┘
 ```
 
-The first source of a finished answer opens by itself. Three columns need about 1100 px. Below that the source opens over the
+On a wide screen the first source of a finished answer opens by itself. Three columns need about 1100 px. Below that the source opens over the
 chat and the document list becomes a drawer. Yellow means words from the document that were checked. Only the headline and dark mode's
 main button use it for something else.
 
@@ -280,7 +280,7 @@ explain a follow-up question.
   still delays the others by up to 20 seconds. A document that fails or runs over time is left alone for 30 seconds, and twice as long after each further failure, up to
   an hour.
 - **Deletion:** an upload becomes unreachable after 24 hours, or at once when the visitor removes it. An expired file is
-  erased by a cleanup job, which runs together with the worker's polls, at most every 10 minutes. A visitor not seen for 30 days is
+  erased by a cleanup job, which runs together with the worker's polls, at most every 10 minutes. While the live server sleeps nothing is erased, so it happens at the next start. A visitor not seen for 30 days is
   forgotten.
 - **Copies:** the API keeps up to 20 PDFs on its disk for up to 6 hours, so that the database rarely sends them again. A copy goes when its
   document is deleted or expires, and each request checks first whether the visitor may see the document. The browser may keep page
@@ -372,7 +372,7 @@ Everything is on a free plan with no payment card, and stops at its limit instea
 | Limit | Uses | Worst case |
 |---|---|---|
 | Workers AI, 10,000 neurons a day, resets at 00:00 UTC, then requests fail | 100 model calls at 48 on average (70 at most), 5 uploads at 940 at most | 9,500 on average, 11,700 if every answer had full length too. Then the site falls back to recorded answers |
-| Render, 5 GB out a month, then suspended | 5 uploads of 16 MB and 250 page images of 0.23 MB a day | 2.4 + 1.7 = 4.1 GB |
+| Render, 5 GB out a month, then suspended | 5 uploads of 16 MB and 250 page images of 0.23 MB a day | 2.4 + 1.7 = 4.1 GB. Pages like the example reports' weigh that much. A page that is one photo can have 2 MB, so PDFs full of photos could use up the month |
 | Neon, 5 GB out a month, then suspended | The worker reads each upload once. The API reads a PDF again after 6 hours or a restart | 1.5 GB for the worker. The API's share depends on use and isn't measured yet |
 | Neon, 400 hours a month at the smallest size | Awake while someone uses the site, and 5 minutes after. An idle worker's poll every 10 minutes wakes it too, until the container sleeps | A visitor who keeps it awake on purpose can use this up. Accepted |
 | Cloudflare static files | The site, the recorded answers and their pages | n/a |
@@ -423,7 +423,7 @@ docker build -t ask-and-cite backend
 docker run --rm -v "./filings://filings:ro" -e DATABASE_URL ask-and-cite sh -c "python -m app.demo /filings/*.pdf"
 ```
 
-The live worker finds them at its next poll, after 10 minutes at most, or at once when the service is started again. To replace a
+The live worker finds them at once when the service is started again, or at its next poll, after 10 minutes at most while the service is awake. Reading them takes about 5 minutes. To replace a
 report, delete its row, add the new file and restart the API, which may still hold the old one.
 
 **The daily check.** `python scripts/smoke.py API_URL SITE_URL` waits up to 3 minutes for the API, asks one fixed question about the five reports, and requires a found

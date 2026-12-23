@@ -107,7 +107,7 @@ test("the notice belongs to the upload button", async () => {
   );
   expect(notice?.textContent).toMatch(/public documents only/);
   expect(notice?.textContent).toMatch(/sent to Cloudflare/);
-  expect(notice?.textContent).toMatch(/deleted from our database after 24 hours/);
+  expect(notice?.textContent).toMatch(/can't be opened after 24 hours and are deleted the next time the server runs/);
   expect(notice?.textContent).toMatch(/keep page images for up to a day/);
   expect(notice?.textContent).toMatch(/20 MB/);
 });
