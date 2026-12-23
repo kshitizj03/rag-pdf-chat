@@ -1,10 +1,11 @@
 """Stream answers from an OpenAI-compatible chat model, by default on Cloudflare Workers AI."""
 
+import asyncio
 import json
 import logging
 import re
-import time
 from collections.abc import AsyncIterator
+from contextlib import aclosing
 
 import httpx
 
@@ -14,7 +15,7 @@ from app.search import Hit
 
 CONNECT_SECONDS = 10
 PIECE_SECONDS = 30  # without any data
-ANSWER_SECONDS = 90  # for a whole answer
+ANSWER_SECONDS = 90  # for a whole answer, not counting the time the caller holds a piece
 HISTORY_TURNS = 3  # enough to resolve "and the year before?"
 
 ANSWER_PROMPT = """\
@@ -87,39 +88,50 @@ async def stream_chat(
         "max_tokens": max_tokens,
     }
     done, finish_reason, answered = False, None, False
-    deadline = time.monotonic() + ANSWER_SECONDS
+    # Around waits for the provider only, never around the `yield`. Not a check between lines:
+    # a provider that trickles bytes without ending one would never reach it.
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + ANSWER_SECONDS
     try:
-        async with (
-            httpx.AsyncClient(
-                timeout=httpx.Timeout(PIECE_SECONDS, connect=CONNECT_SECONDS)
-            ) as client,
-            client.stream(
+        timeout = httpx.Timeout(PIECE_SECONDS, connect=CONNECT_SECONDS)
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            request = client.build_request(
                 "POST",
                 f"{base_url}/chat/completions",
                 json=body,
                 headers={"Authorization": f"Bearer {key}"} if key else {},
-            ) as response,
-        ):
-            if response.status_code != 200:
-                await response.aread()
-                raise _refusal(response)
-            async for line in _lines(response):
-                if time.monotonic() > deadline:
-                    logger.warning("model answer took too long")
-                    raise ProviderUnavailable("the model's answer took too long")
-                if not line.startswith(b"data:"):
-                    continue
-                data = line[5:].strip()
-                if data == b"[DONE]":
-                    done = True
-                    break
-                text, reason, counts = _parse(data)
-                finish_reason = reason or finish_reason
-                if usage is not None:
-                    usage.update(counts)
-                if text:
-                    answered = True
-                    yield text
+            )
+            async with asyncio.timeout_at(deadline):
+                response = await client.send(request, stream=True)
+            async with aclosing(response):
+                if response.status_code != 200:
+                    async with asyncio.timeout_at(deadline):
+                        await response.aread()
+                    raise _refusal(response)
+                lines = _lines(response)
+                while True:
+                    async with asyncio.timeout_at(deadline):
+                        line = await anext(lines, None)
+                    if line is None:
+                        break
+                    if not line.startswith(b"data:"):
+                        continue
+                    data = line[5:].strip()
+                    if data == b"[DONE]":
+                        done = True
+                        break
+                    text, reason, counts = _parse(data)
+                    finish_reason = reason or finish_reason
+                    if usage is not None:
+                        usage.update(counts)
+                    if text:
+                        answered = True
+                        held = loop.time()
+                        yield text
+                        deadline += loop.time() - held  # a slow caller is not a slow provider
+    except TimeoutError:
+        logger.warning("model answer took too long")
+        raise ProviderUnavailable("the model's answer took too long") from None
     except httpx.RequestError as error:
         # `from None`: httpx quotes an illegal header value, which would be the key
         logger.warning("model request failed: %s", type(error).__name__)

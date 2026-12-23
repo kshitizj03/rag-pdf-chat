@@ -1,6 +1,7 @@
 import asyncio
 import json
 import threading
+import time
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from uuid import uuid4
@@ -161,6 +162,8 @@ async def test_cancel_before_the_first_piece_closes_the_request(fake_ai):
         while not await open_requests(url):
             await asyncio.sleep(0.05)
         waiting.cancel()
+        with pytest.raises(asyncio.CancelledError):  # not ProviderUnavailable
+            await waiting
         while await open_requests(url):
             await asyncio.sleep(0.05)
 
@@ -283,17 +286,77 @@ async def test_too_long_between_pieces_is_unavailable(fake_ai, monkeypatch, capl
 
 
 async def test_too_long_as_a_whole_is_unavailable(fake_ai, monkeypatch, caplog):
-    monkeypatch.setattr(llm, "ANSWER_SECONDS", 0.3)
-    url = fake_ai(piece_delay=0.1, chat_answer="secret-answer " * 30)  # about 1 s in all
+    # far longer than connecting takes on a busy computer, far shorter than the answer's 15 s
+    monkeypatch.setattr(llm, "ANSWER_SECONDS", 3)
+    url = fake_ai(piece_delay=0.5, chat_answer="secret-answer " * 90)
     pieces = []
 
     with pytest.raises(ProviderUnavailable) as error:
         async for piece in llm.stream_chat(MESSAGES, cloudflare(url)):
             pieces.append(piece)
 
-    assert 0 < len(pieces) < 10
+    assert 0 < len(pieces) < 30
     assert logged(caplog) == [("WARNING", "model answer took too long")]
     assert_private(error.value, caplog)
+
+
+@pytest.fixture
+def trickle():
+    """`trickle(status)` replies a byte at a time, never ending a line, for up to 20 s."""
+    servers = []
+
+    def start(status):
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                self.send_response(status)
+                self.end_headers()
+                try:
+                    for _ in range(400):
+                        self.wfile.write(b"x")
+                        time.sleep(0.05)
+                except ConnectionError:  # the client left
+                    pass
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        servers.append(server)
+        return f"http://127.0.0.1:{server.server_port}"
+
+    yield start
+    for server in servers:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.parametrize("status", [200, 500])
+async def test_a_trickle_without_line_breaks_ends_at_the_deadline(
+    trickle, monkeypatch, caplog, status
+):
+    monkeypatch.setattr(llm, "ANSWER_SECONDS", 1)
+
+    with pytest.raises(ProviderUnavailable):
+        async with asyncio.timeout(10):
+            await collect(cloudflare(trickle(status)))
+
+    assert logged(caplog) == [("WARNING", "model answer took too long")]
+
+
+async def test_a_slow_consumer_loses_nothing(scripted, monkeypatch):
+    monkeypatch.setattr(llm, "ANSWER_SECONDS", 2)
+    # more than one read takes, so some is still unread when the consumer comes back
+    url, _ = scripted(200, events(*[delta("x" * 1000)] * 300))
+    pieces = []
+
+    async for piece in llm.stream_chat(MESSAGES, cloudflare(url)):
+        if not pieces:
+            await asyncio.sleep(2.5)
+        pieces.append(piece)
+
+    assert len(pieces) == 300
 
 
 async def test_fake_chat_status(fake_ai):
