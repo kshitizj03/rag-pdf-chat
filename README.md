@@ -52,6 +52,9 @@ You need Docker and one free API token. Uploading works without it, answers don'
 The first upload also downloads the embedding model, which runs on your machine. Only the answer model is remote: it gets
 your question, the ten passages found for it and, for a follow-up, the last few messages.
 
+To add example reports, which every visitor can ask about and which never expire, put their PDFs in `filings/` and run
+`docker compose run --rm --build -v "./filings://filings:ro" api sh -c "python -m app.demo /filings/*.pdf"`.
+
 `docker compose down` stops everything and keeps your documents, `docker compose down -v` deletes them too.
 
 ## A worker can die halfway through

@@ -42,3 +42,6 @@ logs/
 .pytest_cache/
 .coverage
 htmlcov/
+
+# example reports added with python -m app.demo
+filings/
