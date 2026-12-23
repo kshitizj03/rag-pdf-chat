@@ -2,6 +2,7 @@
 
 import json
 import logging
+import time
 from collections.abc import AsyncIterator
 
 import httpx
@@ -12,6 +13,7 @@ from app.search import Hit
 
 CONNECT_SECONDS = 10
 PIECE_SECONDS = 30  # without any data
+ANSWER_SECONDS = 90  # for a whole answer
 HISTORY_TURNS = 3  # enough to resolve "and the year before?"
 
 ANSWER_PROMPT = """\
@@ -74,7 +76,8 @@ async def stream_chat(
     base_url = settings.llm_base_url or (
         f"{settings.cloudflare_base_url}/accounts/{settings.cloudflare_account_id}/ai/v1"
     )
-    key = settings.llm_api_key or settings.cloudflare_api_token
+    # the Cloudflare token is for Cloudflare only, never for a base URL of one's own
+    key = settings.llm_api_key or ("" if settings.llm_base_url else settings.cloudflare_api_token)
     body = settings.llm_extra_body | {
         "model": settings.llm_model,
         "messages": messages,
@@ -83,6 +86,7 @@ async def stream_chat(
         "max_tokens": max_tokens,
     }
     done = False
+    deadline = time.monotonic() + ANSWER_SECONDS
     try:
         async with (
             httpx.AsyncClient(
@@ -92,13 +96,16 @@ async def stream_chat(
                 "POST",
                 f"{base_url}/chat/completions",
                 json=body,
-                headers={"Authorization": f"Bearer {key}"},
+                headers={"Authorization": f"Bearer {key}"} if key else {},
             ) as response,
         ):
             if response.status_code != 200:
                 await response.aread()
                 raise _refusal(response)
             async for line in _lines(response):
+                if time.monotonic() > deadline:
+                    logger.warning("model answer took too long")
+                    raise ProviderUnavailable("the model's answer took too long")
                 if not line.startswith(b"data:"):
                     continue
                 data = line[5:].strip()

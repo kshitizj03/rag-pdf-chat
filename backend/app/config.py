@@ -28,7 +28,7 @@ class Settings(BaseSettings):
     cloudflare_account_id: str = ""
     cloudflare_api_token: str = ""
     llm_base_url: str = ""  # any OpenAI-compatible one, empty means Workers AI
-    llm_api_key: str = ""  # empty means the Cloudflare token
+    llm_api_key: str = ""  # empty: the Cloudflare token for Workers AI, none for llm_base_url
     llm_model: str = "@cf/google/gemma-4-26b-a4b-it"
     # without this the model spends its whole budget on hidden reasoning; other providers may
     # refuse the field, then set {}

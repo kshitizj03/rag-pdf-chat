@@ -53,7 +53,7 @@ def scripted():
         class Handler(BaseHTTPRequestHandler):
             def do_POST(self):
                 sent = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-                requests.append((self.path, self.headers["Authorization"], sent))
+                requests.append((self.path, self.headers.get("Authorization"), sent))
                 self.send_response(status)
                 if length:
                     self.send_header("Content-Length", str(length))
@@ -201,6 +201,26 @@ async def test_request_to_another_provider(scripted):
     assert (body["model"], body["max_tokens"]) == ("other-model", 60)
 
 
+@pytest.mark.parametrize(
+    "own_url, own_key, sent",
+    [
+        (False, "", f"Bearer {KEY}"),
+        (False, "other-key", "Bearer other-key"),
+        (True, "other-key", "Bearer other-key"),
+        (True, "", None),  # the Cloudflare token stays with Cloudflare
+    ],
+)
+async def test_which_key_is_sent(scripted, own_url, own_key, sent):
+    url, requests = scripted(200, events(delta("ok")))
+    settings = cloudflare(url, llm_base_url=f"{url}/v1" if own_url else "", llm_api_key=own_key)
+
+    await collect(settings)
+
+    ((_, authorization, body),) = requests
+    assert authorization == sent
+    assert KEY not in json.dumps(body)
+
+
 async def test_usage_events_and_other_lines_are_skipped(scripted):
     usage = {"prompt_tokens": 7, "completion_tokens": 2}
     body = ": ping\n\n" + events(
@@ -259,6 +279,20 @@ async def test_too_long_between_pieces_is_unavailable(fake_ai, monkeypatch, capl
         await collect(cloudflare(fake_ai(piece_delay=2, chat_answer=ANSWER)))
 
     assert logged(caplog) == [("WARNING", "model request failed: ReadTimeout")]
+    assert_private(error.value, caplog)
+
+
+async def test_too_long_as_a_whole_is_unavailable(fake_ai, monkeypatch, caplog):
+    monkeypatch.setattr(llm, "ANSWER_SECONDS", 0.3)
+    url = fake_ai(piece_delay=0.1, chat_answer="secret-answer " * 30)  # about 1 s in all
+    pieces = []
+
+    with pytest.raises(ProviderUnavailable) as error:
+        async for piece in llm.stream_chat(MESSAGES, cloudflare(url)):
+            pieces.append(piece)
+
+    assert 0 < len(pieces) < 10
+    assert logged(caplog) == [("WARNING", "model answer took too long")]
     assert_private(error.value, caplog)
 
 
