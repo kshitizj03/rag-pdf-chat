@@ -35,6 +35,7 @@ export default defineConfig(({ command, mode }) => {
     test: {
       environment: "jsdom",
       setupFiles: "./src/test-setup.ts",
+      css: true, // or contrast.test.ts reads an empty file
       globals: true,
       restoreMocks: true,
       unstubGlobals: true,

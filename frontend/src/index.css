@@ -1,41 +1,60 @@
 @import "tailwindcss";
 
 /*
- * An auditor's desk. The document is a white sheet on a dark blotter and the brightest thing on the
- * screen. Everything around it has the pale green of columnar paper. Marker yellow means "the
- * document's own words, checked": on the numbers in an answer and on the page. Red pencil marks what
- * couldn't be checked. The serif is only for words that come from a document.
+ * A highlighter on a printed page. The document is a white sheet on a dark desk, in both modes.
+ * Yellow means "the document's own words, checked": on the numbers in an answer and on the page. The
+ * only exceptions are the headline and dark mode's main button. Red marks what couldn't be checked,
+ * always with words. The serif is for the name, headlines, questions and quotes.
  */
 @theme {
   --breakpoint-wide: 1100px;
 
-  --color-ink: #14261e;
-  --color-soft: #4a5f54;
-  --color-pad: #dfead8;
-  --color-sheet: #f3f8f0;
-  --color-rule: #b9cbb4;
-  --color-line: #6b8375;
-  --color-blotter: #1c4538;
-  --color-mist: #c9dace;
+  --color-paper: #f7f8f5;
+  --color-panel: #e9ebe6;
+  --color-ink: #1f2320;
+  --color-muted: #5b625c;
+  --color-line: #d3d7d0;
+  --color-desk: #2e3531;
+  --color-desk-ink: #f7f8f5;
+  --color-desk-muted: #b9c2bb;
   --color-marker: #ffe14d;
-  --color-pencil: #a8231b;
+  --color-problem: #a8231b;
 
-  --font-sans: Seravek, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
-  --font-display:
-    "Franklin Gothic Medium", "Franklin Gothic", "Libre Franklin", system-ui, sans-serif;
-  --font-paper: Charter, "Bitstream Charter", "Sitka Text", Cambria, Georgia, serif;
+  --font-sans: Geist, system-ui, sans-serif;
+  --font-serif: "Instrument Serif", Georgia, serif;
 
-  --shadow-page: 0 1px 2px rgb(0 0 0 / 0.35), 0 12px 32px rgb(0 0 0 / 0.3);
+  --shadow-page: 0 14px 34px rgb(0 0 0 / 0.35);
+}
+
+:root {
+  /* the same in dark mode, where yellow is as bright and the page as white */
+  --on-marker: #1f2320;
+  --mark-line: #8a6d00;
+  color-scheme: light dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --color-paper: #171a18;
+    --color-panel: #202421;
+    --color-ink: #ecefea;
+    --color-muted: #a0a9a2;
+    --color-line: #343a36;
+    --color-desk: #0f1110;
+    --color-desk-ink: #ecefea;
+    --color-desk-muted: #a0a9a2;
+    --color-problem: #ff9a8c;
+  }
 }
 
 @layer base {
   body {
-    scrollbar-color: var(--color-line) transparent;
-    @apply bg-sheet font-sans text-ink;
+    scrollbar-color: var(--color-muted) transparent;
+    @apply bg-paper font-sans text-ink;
   }
 
   :focus-visible {
-    outline: 2px solid var(--color-blotter);
+    outline: 2px solid var(--color-ink);
     outline-offset: 2px;
   }
 }
@@ -55,7 +74,8 @@
 
   .documents {
     grid-area: documents;
-    @apply bg-pad p-4;
+    scrollbar-width: thin; /* names are long and the column is narrow */
+    @apply bg-panel p-4 text-[0.9375rem];
 
     &[popover] {
       position: fixed;
@@ -69,7 +89,7 @@
     }
 
     &::backdrop {
-      background: rgb(20 38 30 / 0.5);
+      background: rgb(0 0 0 / 0.5);
     }
   }
 
@@ -79,11 +99,11 @@
   }
 
   .source {
-    scrollbar-color: var(--color-mist) transparent;
-    @apply bg-blotter text-white;
+    scrollbar-color: var(--color-desk-muted) transparent;
+    @apply bg-desk text-desk-ink;
 
     :focus-visible {
-      outline-color: var(--color-marker);
+      outline-color: var(--color-desk-ink);
     }
 
     > section:focus-visible {
@@ -112,8 +132,8 @@
     .screen {
       grid-template:
         "title chat source" auto
-        "documents chat source" minmax(0, 1fr) / 17rem minmax(20rem, 1fr) minmax(0, 46%);
-      background: linear-gradient(var(--color-pad)) 0 0 / 17rem 100% no-repeat;
+        "documents chat source" minmax(0, 1fr) / 17rem minmax(20rem, 1fr) minmax(0, 44%);
+      background: linear-gradient(var(--color-panel)) 0 0 / 17rem 100% no-repeat;
     }
 
     .screen-start {
@@ -121,7 +141,7 @@
       grid-template:
         "title source" auto
         "chat source" auto
-        "documents source" minmax(0, 1fr) / minmax(0, 1fr) minmax(0, 46%);
+        "documents source" minmax(0, 1fr) / minmax(0, 1fr) minmax(0, 44%);
       background: none;
     }
 
@@ -129,22 +149,43 @@
       overflow-y: auto;
       @apply px-6;
     }
+
+    .screen-start .documents {
+      @apply px-11;
+    }
   }
 
   .screen-start .documents {
     background: none;
   }
 
+  .band {
+    padding-inline: 0.1em;
+    margin-inline: -0.1em;
+    /* down to the end of the descenders, which have dark mode's background below them */
+    background: linear-gradient(transparent 14%, var(--color-marker) 14% 97%, transparent 97%);
+    color: var(--on-marker);
+    box-decoration-break: clone;
+  }
+
   .button {
-    @apply cursor-pointer rounded-md bg-blotter px-4 py-2 font-medium text-white hover:bg-ink aria-disabled:cursor-default aria-disabled:bg-pad aria-disabled:text-soft;
+    @apply cursor-pointer rounded-[9px] bg-ink px-4.5 py-2.5 text-[0.9375rem] font-medium text-paper hover:opacity-85 dark:bg-marker dark:text-(--on-marker);
+
+    &[aria-disabled="true"] {
+      @apply cursor-default bg-panel text-muted opacity-100;
+    }
   }
 
   .button-quiet {
-    @apply shrink-0 cursor-pointer rounded-md border border-current px-3 py-1.5 text-sm hover:bg-current/10 aria-disabled:cursor-default aria-disabled:opacity-70;
+    @apply shrink-0 cursor-pointer rounded-[9px] border border-muted px-3.5 py-2 text-[0.9375rem] font-medium hover:bg-current/10 aria-disabled:cursor-default aria-disabled:opacity-70;
+  }
+
+  .source .button-quiet {
+    @apply border-desk-muted px-3 py-1.5 text-sm;
   }
 
   .question-box:has(textarea:focus-visible) {
-    outline: 2px solid var(--color-blotter);
+    outline: 2px solid var(--color-ink);
     outline-offset: 2px;
   }
 
@@ -152,34 +193,41 @@
     display: inline-block;
     min-width: 1.5rem;
     margin-inline: 0.2em 0.1em;
-    padding-inline: 0.35em;
-    border-radius: 2px;
-    background: #fff0a0;
-    box-shadow: inset 0 -2px var(--color-ink);
+    padding-inline: 0.45em;
+    border-radius: 4px;
+    background: var(--color-marker);
     font-size: 0.875rem;
     line-height: 1.5rem;
     text-align: center;
     white-space: normal;
-    @apply font-medium text-ink;
+    color: var(--on-marker);
+    @apply font-medium;
+
+    /* for those who can't see the yellow well, which is almost as bright as the paper */
+    @media (prefers-color-scheme: light) {
+      box-shadow: inset 0 -2px var(--on-marker);
+    }
   }
 
   button.cite {
     cursor: pointer;
 
     &:hover {
-      background: var(--color-marker);
+      background: color-mix(in oklab, var(--color-marker) 85%, var(--on-marker));
     }
 
     &[aria-current] {
       background: var(--color-ink);
-      color: var(--color-marker);
+      color: var(--color-paper);
     }
   }
 
   button.cite-lost:not([aria-current]) {
-    background: #fff;
-    box-shadow: inset 0 0 0 1px var(--color-pencil);
-    color: var(--color-pencil);
+    background: none;
+    border: 1px solid;
+    box-shadow: none;
+    line-height: calc(1.5rem - 2px);
+    color: var(--color-problem);
   }
 
   /* What the server says about a claim, beside the model's words. */
@@ -187,16 +235,15 @@
     display: inline-block;
     max-width: 100%;
     margin-inline: 0.3em 0.1em;
-    padding-inline: 0.4em;
-    border-radius: 2px;
-    background: var(--color-pad);
+    padding-inline: 0.5em;
+    border-radius: 4px;
+    background: var(--color-panel);
     font-size: 0.875rem;
     line-height: 1.5rem;
   }
 
   .note-problem {
-    background: #fbe0da;
-    color: var(--color-pencil);
+    color: var(--color-problem);
   }
 
   mark {
@@ -204,12 +251,38 @@
     mix-blend-mode: multiply;
     /* The line is for those who can't see the yellow well. It stays inside the box, below the
        letters: outside it would cross out the next line of a tightly set page. */
-    background: linear-gradient(to top, #8a6d00 max(1px, 12%), var(--color-marker) 0);
+    background: linear-gradient(to top, var(--mark-line) max(1px, 12%), var(--color-marker) 0);
     transform-origin: left;
     scroll-margin: 1.5rem;
 
     @media (prefers-reduced-motion: no-preference) {
       animation: draw 0.35s ease-out backwards;
+    }
+  }
+
+  /* High contrast drops backgrounds and shadows. The padding makes room for the borders. */
+  @media (forced-colors: active) {
+    .button {
+      border: 1px solid;
+      padding: calc(--spacing(2.5) - 1px) calc(--spacing(4.5) - 1px);
+    }
+
+    .cite {
+      border: 1px solid;
+      padding-inline: calc(0.45em - 1px);
+      line-height: calc(1.5rem - 2px);
+
+      &[aria-current] {
+        border: 3px solid Highlight;
+        padding-inline: calc(0.45em - 3px);
+        line-height: calc(1.5rem - 6px);
+      }
+    }
+
+    /* its own colours stay: the page is white in every theme, and Highlight can be too light for it */
+    mark {
+      forced-color-adjust: none;
+      outline: 1px solid Highlight;
     }
   }
 

@@ -58,8 +58,10 @@ export function App() {
         if (event.key === "Escape" && opened && wide && !event.nativeEvent.isComposing) close();
       }}
     >
-      <header className="flex items-center justify-between gap-4 px-4 py-3 [grid-area:title] wide:px-6 wide:pt-5">
-        <h1 className="font-display text-xl font-medium">Ask and Cite</h1>
+      <header
+        className={`flex items-center justify-between gap-4 px-4 py-3 [grid-area:title] wide:pt-7 ${start ? "wide:px-11" : "wide:px-6"}`}
+      >
+        <h1 className="font-serif text-[1.5625rem] leading-none">Ask and Cite</h1>
         {!start && (
           <button
             type="button"
@@ -72,11 +74,11 @@ export function App() {
         )}
       </header>
       {start && (
-        <main className="px-4 pt-6 pb-2 [grid-area:chat] wide:px-6 wide:pt-20">
-          <h2 className="max-w-[18em] font-display text-3xl leading-[1.08] font-medium text-balance wide:text-[3.5rem]">
-            Ask a PDF, then check the answer on its page
+        <main className="px-4 pt-6 pb-2 [grid-area:chat] wide:px-11 wide:pt-10">
+          <h2 className="max-w-[37.5rem] font-serif text-[2.75rem] leading-[1.08] tracking-[-0.015em] wide:text-[4.125rem]">
+            Ask a PDF, then <span className="band">check the answer on its page</span>
           </h2>
-          <p className="mt-5 max-w-[36rem] text-lg text-pretty text-soft">
+          <p className="mt-5 max-w-[32.5rem] text-[1.0625rem] text-pretty text-muted">
             Upload an annual report, or any PDF with text, and ask about it. Every quote in the
             answer is looked up in the PDF, and opens the page with its words highlighted.
           </p>
