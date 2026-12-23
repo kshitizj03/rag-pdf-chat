@@ -16,7 +16,7 @@ from psycopg_pool import AsyncConnectionPool
 from pydantic import BaseModel, Field, field_validator
 
 from app.citations import MAX_PIECES, MAX_QUOTE, locate
-from app.limits import client_ip, record
+from app.limits import TimedBody, client_ip, record
 from app.pdf import BadPdf, PdfReader, PdfTimeout
 from app.visitors import current_visitor, leaving, visible_documents
 
@@ -35,7 +35,7 @@ MAX_WAITING = 20
 MAX_BODY_BYTES = 8 * 1024
 NOT_SHOWN = "This page can't be shown right now."
 
-router = APIRouter()
+router = APIRouter(route_class=TimedBody)
 
 
 class Pages:

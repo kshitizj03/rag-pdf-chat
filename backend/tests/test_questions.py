@@ -11,7 +11,7 @@ import httpx
 import pytest
 import uvicorn
 
-from app import questions
+from app import limits, questions
 from app.config import Settings
 from app.embed import ProviderUnavailable
 from app.llm import AnswerCut
@@ -165,6 +165,50 @@ async def test_answer_streams_in_order(make_client, visitor, fake_ai, document):
     assert dict(events)["sentence"] == {"no_source": False, "numbers": []}
     assert done["declined"] is False
     assert 0 <= done["ms"]["first_token"] <= done["ms"]["total"]
+
+
+@pytest.mark.parametrize("path", ["questions", f"documents/{uuid4()}/pages/1/boxes"])
+async def test_a_request_that_never_ends_is_cut_off(serve, monkeypatch, path):
+    monkeypatch.setattr(limits, "BODY_SECONDS", 0.3)
+    url = httpx.URL(await serve())
+    reader, writer = await asyncio.open_connection(url.host, url.port)
+    head = f"POST /api/{path} HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n"
+    writer.write(f"{head}Content-Length: 1000\r\n\r\n".encode() + b"{")
+
+    # a piece now and then doesn't give it more time
+    async def drip():
+        while True:
+            await asyncio.sleep(0.1)
+            writer.write(b" ")
+
+    dripping = asyncio.create_task(drip())
+    answer = await asyncio.wait_for(reader.read(), 5)  # up to the end: the connection is closed
+    dripping.cancel()
+    writer.close()
+
+    assert answer.startswith(b"HTTP/1.1 408 ")
+    assert b"The request took too long to arrive." in answer
+
+
+async def test_only_the_arrival_of_a_question_is_timed(
+    serve, visitor, fake_ai, document, monkeypatch
+):
+    monkeypatch.setattr(limits, "BODY_SECONDS", 0.3)
+    url = await serve(**using(fake_ai(delay=0.5)))
+    headers, _ = await visitor()
+
+    async def slowly():
+        body = json.dumps(ASK).encode()
+        yield body[:10]
+        await asyncio.sleep(0.1)
+        yield body[10:]
+
+    headers["Content-Type"] = "application/json"
+    async with httpx.AsyncClient(timeout=10) as client:
+        response = await client.post(f"{url}/api/questions", headers=headers, content=slowly())
+
+    assert response.status_code == 200
+    assert names(parse(response.text))[-1] == "done"
 
 
 async def test_flags_reach_the_stream(make_client, visitor, fake_ai, document):

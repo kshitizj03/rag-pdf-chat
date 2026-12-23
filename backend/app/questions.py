@@ -24,7 +24,7 @@ from pydantic import (
 from app.citations import Checker
 from app.config import Settings
 from app.embed import ProviderUnavailable, embed
-from app.limits import client_ip, record
+from app.limits import TimedBody, client_ip, record
 from app.llm import (
     HISTORY_TURNS,
     AnswerCut,
@@ -45,7 +45,7 @@ CUT_OFF = "The answer was cut off before its end. Ask again, or ask for less at 
 NOT_SET_UP = "No answer model is set up. See the README."
 
 log = logging.getLogger(__name__)
-router = APIRouter()
+router = APIRouter(route_class=TimedBody)
 
 # Postgres takes neither NULs nor lone surrogates. Pydantic refuses the latter in a string with
 # constraints, which must come first: after a validator they are checked differently.
