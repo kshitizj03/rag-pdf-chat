@@ -1,3 +1,4 @@
+import asyncio
 import json
 import sys
 import threading
@@ -10,9 +11,11 @@ import pytest
 
 from app import embed
 from app.config import Settings
+from tests import test_llm
 from tests.fake_ai import vector
 
 TOKEN = "secret-token-123"
+trickle = test_llm.trickle  # its fixture, for the replies that never end
 
 
 def cloudflare(base_url, token=TOKEN):
@@ -90,6 +93,18 @@ async def test_timeout_raises_provider_unavailable(fake_ai, monkeypatch):
 
     with pytest.raises(embed.ProviderUnavailable):
         await embed.embed(["a"], cloudflare(fake_ai(delay=1)))
+
+
+@pytest.mark.parametrize("status", [200, 500])
+async def test_a_reply_that_trickles_ends_at_the_batch_limit(trickle, monkeypatch, caplog, status):
+    monkeypatch.setattr(embed, "BATCH_SECONDS", 1)
+
+    with pytest.raises(embed.ProviderUnavailable):
+        async with asyncio.timeout(10):
+            await embed.embed(["a"], cloudflare(trickle(status)))
+
+    logged = [(r.levelname, r.getMessage()) for r in caplog.records if r.name == "app.embed"]
+    assert logged == [("WARNING", "Cloudflare request took too long")]
 
 
 async def test_no_connection_raises_provider_unavailable():
