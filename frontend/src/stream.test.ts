@@ -57,6 +57,15 @@ test("keep-alive comments are skipped", async () => {
   expect(await read(body(comment, encode(EVENTS)))).toEqual(EVENTS);
 });
 
+test("several data lines belong to one event", async () => {
+  const [, ...others] = EVENTS;
+  const lines = new TextEncoder().encode('event: token\ndata: {"text":\ndata: "a"}\n\n');
+  expect(await read(body(lines, encode(others)))).toEqual([
+    { type: "token", text: "a" },
+    ...others,
+  ]);
+});
+
 test("a stream that ends without done is an error, and keeps its text", async () => {
   const cut = encode(EVENTS).slice(0, encode(EVENTS.slice(0, 2)).length + 20);
   const answer = (await read(body(cut))).reduce(applyEvent, NEW_ANSWER);

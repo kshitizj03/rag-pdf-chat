@@ -31,6 +31,8 @@ export class ApiError extends Error {
 
 const API = import.meta.env.VITE_API_URL;
 const TOKEN = "visitor-token";
+/** Only set if the token could not be stored. */
+let unstored: string | undefined;
 
 export async function listDocuments(): Promise<Document[]> {
   return (await request("/api/documents")).json();
@@ -83,15 +85,33 @@ function post(body: unknown): RequestInit {
 }
 
 async function request(path: string, init: RequestInit = {}): Promise<Response> {
-  let token = localStorage.getItem(TOKEN) ?? (await newToken());
+  let token = storedToken() ?? (await newToken());
   let response = await send(path, init, token);
   if (response.status === 401) {
-    const current = localStorage.getItem(TOKEN);
+    const current = storedToken();
     // another request may have replaced the token in the meantime
     token = current && current !== token ? current : await newToken();
     response = await send(path, init, token);
   }
   return accepted(response);
+}
+
+// a browser can refuse the storage, or every access to it
+function storedToken(): string | null {
+  try {
+    return unstored ?? localStorage.getItem(TOKEN);
+  } catch {
+    return null;
+  }
+}
+
+function store(token: string) {
+  try {
+    localStorage.setItem(TOKEN, token);
+    unstored = undefined;
+  } catch {
+    unstored = token;
+  }
 }
 
 let creating: Promise<string> | undefined;
@@ -102,7 +122,7 @@ function newToken(): Promise<string> {
     .then(accepted)
     .then((response) => response.json())
     .then(({ token }: { token: string }) => {
-      localStorage.setItem(TOKEN, token);
+      store(token);
       return token;
     })
     .finally(() => {

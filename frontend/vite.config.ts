@@ -6,11 +6,17 @@ import { defineConfig } from "vitest/config";
 const DEFAULTS = { VITE_API_URL: "http://localhost:8000", VITE_MAX_UPLOAD_MB: "20" };
 
 export default defineConfig(({ command, mode }) => {
-  // as defines, because index.html also needs the API's address and knows no defaults
-  const env = Object.entries({ ...DEFAULTS, ...loadEnv(mode, ".", "VITE_") });
+  const env = { ...DEFAULTS, ...loadEnv(mode, ".", "VITE_") };
+  const VITE_API_URL = env.VITE_API_URL.replace(/\/+$/, "");
+  // a policy with a path would allow that path only
+  const VITE_API_ORIGIN = new URL(VITE_API_URL).origin;
   return {
+    // as defines, because index.html needs them too and knows no defaults
     define: Object.fromEntries(
-      env.map(([key, value]) => [`import.meta.env.${key}`, JSON.stringify(value)]),
+      Object.entries({ ...env, VITE_API_URL, VITE_API_ORIGIN }).map(([key, value]) => [
+        `import.meta.env.${key}`,
+        JSON.stringify(value),
+      ]),
     ),
     plugins: [
       react(),

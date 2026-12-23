@@ -15,7 +15,7 @@ export async function* readEvents(body: ReadableStream<Uint8Array>): AsyncGenera
       rest = lines.pop() ?? "";
       for (const line of lines.map((line) => line.replace(/\r$/, ""))) {
         if (line.startsWith("event:")) type = line.slice(6).trim();
-        else if (line.startsWith("data:")) data = line.slice(5);
+        else if (line.startsWith("data:")) data += (data && "\n") + line.slice(5);
         else if (line === "" && data) {
           const event = { ...JSON.parse(data), type } as AnswerEvent;
           data = "";
