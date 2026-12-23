@@ -397,39 +397,55 @@ async def test_database_errors_do_not_end_the_loop(
     assert caplog.text.count("OperationalError") == 3
 
 
-LAST_QUERY = (
-    "SELECT max(state_change) FROM pg_stat_activity"
-    " WHERE datname = current_database() AND application_name = 'worker'"
-)
-
-
 async def last_query(pool):
     """When the worker last began or ended something in this test's database."""
-    return (await sql(pool, LAST_QUERY))[0][0]
+    query = (
+        "SELECT max(state_change) FROM pg_stat_activity"
+        " WHERE datname = current_database() AND application_name = 'worker'"
+    )
+    return (await sql(pool, query))[0][0]
 
 
-async def test_an_idle_worker_leaves_the_database_alone(pool, configure, running, monkeypatch):
+@pytest.fixture
+def claimed(monkeypatch):
+    """`await claimed(n)` waits until the worker has asked for work n times. `claimed.count`."""
+
+    async def wait(number):
+        async with asyncio.timeout(20):
+            while wait.count < number:
+                await asyncio.sleep(0.02)
+
+    async def spy(*args):
+        wait.count += 1
+        return await claim(*args)
+
+    wait.count = 0
+    monkeypatch.setattr(worker, "claim", spy)
+    return wait
+
+
+async def test_an_idle_worker_leaves_the_database_alone(
+    pool, configure, running, monkeypatch, claimed
+):
     monkeypatch.setattr(worker, "BUSY_SECONDS", 1)
     monkeypatch.setattr(worker, "CLEAN_UP_SECONDS", 0)
     running(configure("", idle_poll_seconds=600))
-    await wait_for(pool, f"{LAST_QUERY} HAVING count(*) > 0")
-    while_busy = await last_query(pool)
-    await asyncio.sleep(2.5)
+    await claimed(3)  # it is still busy
+    await asyncio.sleep(1.5)
 
     before = await last_query(pool)
     await asyncio.sleep(5)
 
-    assert while_busy < before
-    assert await last_query(pool) == before
+    assert before and await last_query(pool) == before
 
 
 async def test_an_upload_wakes_an_idle_worker(
-    pool, add_pdf, fake_ai, configure, running, monkeypatch
+    pool, add_pdf, fake_ai, configure, running, monkeypatch, claimed
 ):
     monkeypatch.setattr(worker, "BUSY_SECONDS", 0.2)
     queue.wake()  # an earlier upload
     running(configure(fake_ai(), idle_poll_seconds=600))
-    await wait_for(pool, f"{LAST_QUERY} HAVING count(*) > 0")
+    await claimed(1)
     await asyncio.sleep(1)
     await add_pdf(make_pdf(["one"]))
     await asyncio.sleep(1.5)
@@ -487,23 +503,18 @@ async def test_a_lease_that_the_database_lost_is_waited_for(
 
 
 async def test_the_provider_is_tried_again_every_minute(
-    pool, add_pdf, fake_ai, configure, running, monkeypatch
+    pool, add_pdf, fake_ai, configure, running, monkeypatch, claimed
 ):
     assert worker.PROVIDER_RETRY_SECONDS == 60
     assert worker.BUSY_SECONDS == 90 > configure("").lease_seconds
     monkeypatch.setattr(worker, "PROVIDER_RETRY_SECONDS", 1)
     monkeypatch.setattr(worker, "BUSY_SECONDS", 0)
-    claims, tries = [], []
-
-    async def spy_claim(*args):
-        claims.append(args)
-        return await claim(*args)
+    tries = []
 
     async def spy_embed(texts, settings):
         tries.append(texts)
         return await embed(texts, settings)
 
-    monkeypatch.setattr(worker, "claim", spy_claim)
     monkeypatch.setattr(worker, "embed", spy_embed)
     await add_pdf(make_pdf(["one"]))
     settings = configure(fake_ai(fail_after=0), idle_poll_seconds=600)
@@ -514,7 +525,7 @@ async def test_the_provider_is_tried_again_every_minute(
 
     await asyncio.sleep(3.5)
 
-    assert len(claims) == 1
+    assert claimed.count == 1
     assert tries.count(["hello"]) >= 2
     assert await last_query(pool) == before  # each claim would download the whole file
 
