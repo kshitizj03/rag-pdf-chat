@@ -270,6 +270,24 @@ test("a follow-up sends the last 3 turns", async () => {
   );
 });
 
+test("a follow-up sends only the turns whose answer is complete", async () => {
+  await open(DOCUMENT);
+  let send = script();
+  await put("Finished?");
+  await send(token("Yes."), end(), DONE);
+  send = script();
+  await put("Stopped?");
+  await send(token("It was"));
+  fireEvent.click(button("Stop"));
+  await act(async () => {});
+  send = script();
+  await put("Failed?");
+  await send(token("It is"), { type: "error", detail: "It broke.", request_id: "r1" });
+  script();
+  await put("And before?");
+  expect(ask.mock.calls[3][0].history).toEqual([{ question: "Finished?", answer: "Yes." }]);
+});
+
 test("a refused question stays in the box, with the server's message", async () => {
   await open(DOCUMENT);
   refuse(new api.ApiError(429, "You have asked 20 questions today. Come back tomorrow."));
