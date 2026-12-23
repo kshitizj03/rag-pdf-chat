@@ -39,7 +39,7 @@ docker compose up -d worker
 
 ## Run it
 
-You need Docker. No API key: embeddings are computed on your machine, and the first upload downloads the model.
+You need Docker. Uploads need no API key: embeddings are computed on your machine, and the first upload downloads the model.
 
 ```bash
 git clone -b v2 https://github.com/kshitizj03/rag-pdf-chat
@@ -54,6 +54,10 @@ TOKEN=$(curl -s -X POST http://localhost:8000/api/visitors | cut -d'"' -f4)
 curl -s -H "Authorization: Bearer $TOKEN" -F file=@report.pdf http://localhost:8000/api/documents
 curl -s -H "Authorization: Bearer $TOKEN" http://localhost:8000/api/documents   # status and pages_done
 ```
+
+Questions also need a model that writes the answers. Copy `.env.example` to `.env`, fill in the account id and an API
+token of a free Cloudflare account (or `LLM_BASE_URL`, `LLM_API_KEY` and `LLM_MODEL` for another OpenAI-compatible API), and
+run `docker compose up -d` again.
 
 ## How it is built
 
