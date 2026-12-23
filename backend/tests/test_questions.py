@@ -433,6 +433,60 @@ async def test_the_documents_that_are_left_are_still_searched(
     assert events[-1][0] == "done" and len(model.calls) == 2
 
 
+@pytest.mark.parametrize("step", ["rewrite", "embedding"])
+async def test_a_visitor_who_left_during_the_rewrite_costs_no_answer(
+    serve, visitor, fake_ai, document, model, monkeypatch, step
+):
+    url = await serve(**using(fake_ai()))
+    headers, _ = await visitor()
+    reached, go_on, embedded = asyncio.Event(), asyncio.Event(), []
+    embed = questions.embed
+
+    async def pause(name):
+        if name == step:
+            reached.set()
+            await go_on.wait()
+
+    async def reply(messages):
+        await pause("rewrite")
+        yield "Rewritten?"
+
+    async def spy(texts, settings):
+        embedded.append(texts)
+        await pause("embedding")
+        return await embed(texts, settings)
+
+    model.reply = reply
+    monkeypatch.setattr(questions, "embed", spy)
+    async with httpx.AsyncClient() as client:
+        body = ASK | {"history": HISTORY}
+        asking = asyncio.create_task(
+            client.post(f"{url}/api/questions", headers=headers, json=body)
+        )
+        await asyncio.wait_for(reached.wait(), 10)
+        asking.cancel()  # closes the connection
+        await asyncio.wait({asking})
+    await asyncio.sleep(0.3)
+    go_on.set()
+    await asyncio.sleep(1)
+
+    assert embedded == ([] if step == "rewrite" else [["Rewritten?"]])
+    assert len(model.calls) == 1  # the rewrite, and no answer
+
+
+async def test_a_question_starts_the_reader_of_page_images(make_client, visitor, fake_ai, document):
+    client = await make_client(**using(fake_ai()))
+    headers, _ = await visitor()
+    reader = client._transport.app.state.pages._reader
+
+    response = await client.post("/api/questions", headers=headers, json=ASK)
+
+    assert names(parse(response.text))[-1] == "done"
+    async with asyncio.timeout(20):
+        while not reader._process:
+            await asyncio.sleep(0.05)
+
+
 async def test_model_that_is_away_before_the_answer(make_client, visitor, fake_ai, document):
     client = await make_client(**using(fake_ai(chat_status=429)))
     headers, _ = await visitor()
