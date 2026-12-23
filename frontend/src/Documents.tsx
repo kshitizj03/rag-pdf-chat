@@ -1,0 +1,270 @@
+import {
+  type Dispatch,
+  type SetStateAction,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
+import { ApiError, type Document, deleteDocument, listDocuments, uploadDocument } from "./api";
+
+const POLL_MS = 2000;
+const MAX_MB = Number(import.meta.env.VITE_MAX_UPLOAD_MB);
+const WAIT = "Wait until the last upload or deletion is finished.";
+
+type Props = {
+  /** null until the first answer */
+  documents: Document[] | null;
+  onDocuments: Dispatch<SetStateAction<Document[] | null>>;
+  /** Not the ticked ones, so that a document that becomes ready is ticked without a click. */
+  unticked: ReadonlySet<string>;
+  onUnticked: (unticked: ReadonlySet<string>) => void;
+};
+
+export function Documents({ documents, onDocuments, unticked, onUnticked }: Props) {
+  const [listError, setListError] = useState("");
+  const [error, setError] = useState("");
+  const [pending, setPending] = useState("");
+  const [announcement, setAnnouncement] = useState("");
+  const heading = useRef<HTMLHeadingElement>(null);
+  const deleteButton = useRef<HTMLButtonElement>(null);
+  const statuses = useRef(new Map<string, Document["status"]>());
+  const input = useRef<HTMLInputElement>(null);
+  const latest = useRef(0);
+
+  const refresh = useCallback(async () => {
+    // a list asked for before an upload or a deletion must not replace the one asked for after it
+    const mine = ++latest.current;
+    try {
+      const list = await listDocuments();
+      if (mine !== latest.current) return;
+      onDocuments(list);
+      setListError("");
+    } catch (error) {
+      if (mine === latest.current) setListError(describe(error));
+    }
+  }, [onDocuments]);
+
+  useEffect(() => {
+    refresh();
+  }, [refresh]);
+
+  const busy = documents?.some(({ status }) => status === "queued" || status === "processing");
+  useEffect(() => {
+    if (!busy) return;
+    let timer = setTimeout(poll, POLL_MS);
+    let stopped = false;
+    async function poll() {
+      if (!document.hidden) await refresh();
+      if (!stopped) timer = setTimeout(poll, POLL_MS);
+    }
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
+  }, [busy, refresh]);
+
+  useEffect(() => {
+    const before = statuses.current;
+    statuses.current = new Map(documents?.map(({ id, status }) => [id, status]));
+    const news = documents
+      ?.filter(({ id, status }) => before.has(id) && before.get(id) !== status)
+      .filter(({ status }) => status === "ready" || status === "failed")
+      .map((item) =>
+        item.status === "ready"
+          ? `${item.filename} is ready.`
+          : `${item.filename} failed: ${progress(item)}`,
+      );
+    if (news?.length) setAnnouncement(news.join(" "));
+
+    if (deleteButton.current && !deleteButton.current.isConnected) {
+      deleteButton.current = null;
+      // the focus was on the button that is gone, unless the visitor has moved it
+      if (document.activeElement === document.body) heading.current?.focus();
+    }
+  }, [documents]);
+
+  async function run(label: string, action: () => Promise<unknown>) {
+    setPending(label);
+    setAnnouncement(label);
+    setError("");
+    let problem = "";
+    try {
+      await action();
+    } catch (error) {
+      problem = describe(error);
+    }
+    setError(problem);
+    setPending("");
+    await refresh();
+  }
+
+  async function upload(files: File[]) {
+    if (files.length === 0) return;
+    if (pending) return setError(WAIT);
+    const [file] = files;
+    if (files.length > 1) return setError("Drop one PDF at a time.");
+    if (file.size > MAX_MB * 1024 * 1024) {
+      return setError(`The file is larger than ${MAX_MB} MB.`);
+    }
+    // a folder can be dropped too, and can't be read
+    const start = await file
+      .slice(0, 4)
+      .text()
+      .catch(() => "");
+    if (start !== "%PDF") return setError("This file is not a PDF.");
+    await run(`Uploading ${file.name}`, async () => {
+      const added = await uploadDocument(file);
+      // shown without waiting for the next list, which may already hold it
+      onDocuments((list) => [added, ...(list ?? []).filter(({ id }) => id !== added.id)]);
+    });
+  }
+
+  // The whole page takes files: one dropped beside a smaller area would replace the page.
+  useEffect(() => {
+    const hasFiles = (event: DragEvent) => event.dataTransfer?.types.includes("Files");
+    function over(event: DragEvent) {
+      if (hasFiles(event)) event.preventDefault();
+    }
+    function drop(event: DragEvent) {
+      if (!hasFiles(event)) return;
+      event.preventDefault();
+      upload([...(event.dataTransfer?.files ?? [])]);
+    }
+    window.addEventListener("dragover", over);
+    window.addEventListener("drop", drop);
+    return () => {
+      window.removeEventListener("dragover", over);
+      window.removeEventListener("drop", drop);
+    };
+  });
+
+  function remove({ id, filename }: Document, button: HTMLButtonElement) {
+    if (pending) return setError(WAIT);
+    if (window.confirm(`Delete ${filename}?`)) {
+      deleteButton.current = button;
+      run(`Deleting ${filename}`, async () => {
+        await deleteDocument(id);
+        onDocuments((list) => (list ?? []).filter((item) => item.id !== id));
+        setAnnouncement(`Deleted ${filename}`);
+      });
+    }
+  }
+
+  function toggle(id: string) {
+    const next = new Set(unticked);
+    if (!next.delete(id)) next.add(id);
+    onUnticked(next);
+  }
+
+  return (
+    <section aria-labelledby="filings" className="flex flex-col gap-4">
+      <h2 id="filings" ref={heading} tabIndex={-1} className="font-semibold">
+        Filings
+      </h2>
+
+      {documents === null && !listError && <p>Loading...</p>}
+      {documents?.length === 0 && <p>No documents yet.</p>}
+      <ul className="flex flex-col gap-3">
+        {documents?.map((item) => (
+          <li key={item.id} className="flex items-start gap-2">
+            <label className="flex min-w-0 grow items-start gap-2">
+              <input
+                type="checkbox"
+                className="mt-1 aria-disabled:opacity-50"
+                aria-label={item.filename}
+                aria-describedby={`status-${item.id}`}
+                // not disabled, which Tab would skip together with the progress
+                aria-disabled={item.status !== "ready"}
+                checked={item.status === "ready" && !unticked.has(item.id)}
+                onChange={() => item.status === "ready" && toggle(item.id)}
+              />
+              <span className="min-w-0">
+                <span className="block break-words">{item.filename}</span>
+                <span id={`status-${item.id}`} className="block text-sm text-slate-600">
+                  {progress(item)}
+                </span>
+              </span>
+            </label>
+            {!item.shared && (
+              <button
+                type="button"
+                className="text-sm underline aria-disabled:opacity-50"
+                aria-label={`Delete ${item.filename}`}
+                aria-disabled={pending !== ""}
+                onClick={(event) => remove(item, event.currentTarget)}
+              >
+                Delete
+              </button>
+            )}
+          </li>
+        ))}
+      </ul>
+      {listError && (
+        <p role="alert" className="text-sm text-red-700">
+          {listError}{" "}
+          <button type="button" className="underline" onClick={refresh}>
+            Try again
+          </button>
+        </p>
+      )}
+
+      <div className="flex flex-col gap-2">
+        <input
+          ref={input}
+          type="file"
+          accept=".pdf,application/pdf"
+          hidden
+          onChange={(event) => {
+            upload([...(event.target.files ?? [])]);
+            event.target.value = ""; // so that the same file can be chosen again
+          }}
+        />
+        <button
+          type="button"
+          className="rounded border border-slate-400 px-3 py-2 hover:bg-slate-100 aria-disabled:opacity-50"
+          aria-describedby="upload-notice"
+          aria-disabled={pending !== ""}
+          onClick={() => (pending ? setError(WAIT) : input.current?.click())}
+        >
+          Upload a PDF
+        </button>
+        <p className="text-sm break-words">{pending}</p>
+        <p role="status" className="sr-only">
+          {announcement}
+        </p>
+        {error && (
+          <p role="alert" className="text-sm text-red-700">
+            {error}
+          </p>
+        )}
+        <p id="upload-notice" className="text-sm text-slate-600">
+          Or drop one anywhere on this page, up to {MAX_MB} MB. Use public documents only: passages
+          are sent to Cloudflare to be processed. Files are deleted after 24 hours, or at once when
+          you delete them.
+        </p>
+      </div>
+    </section>
+  );
+}
+
+function progress({ status, error, page_count, pages_done }: Document): string {
+  switch (status) {
+    case "queued":
+      return "waiting to be read";
+    case "processing":
+      return page_count ? `page ${pages_done} of ${page_count}` : "reading";
+    case "ready":
+      return page_count === 1 ? "1 page" : `${page_count} pages`;
+    case "failed":
+      return error ?? "This document could not be read.";
+  }
+}
+
+function describe(error: unknown): string {
+  if (!(error instanceof ApiError)) return "Something went wrong. Try again in a moment.";
+  // the ID helps to find a fault of ours in the log, and is only noise after a refusal
+  return error.status >= 500 && error.requestId
+    ? `${error.message} (Request ${error.requestId})`
+    : error.message;
+}

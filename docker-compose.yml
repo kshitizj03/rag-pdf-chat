@@ -46,6 +46,15 @@ services:
       db:
         condition: service_healthy
 
+  web:
+    build:
+      context: ./frontend
+      args:
+        VITE_API_URL: ${VITE_API_URL:-http://localhost:8000}
+        VITE_MAX_UPLOAD_MB: ${VITE_MAX_UPLOAD_MB:-20}
+    ports:
+      - "127.0.0.1:3000:8080"
+
   test:
     profiles: [test]
     build:
@@ -56,8 +65,10 @@ services:
     user: root  # it writes its caches into the mounted checkout, whoever owns that
     volumes:
       - ./backend:/app
+      - models:/models
     environment:
       TEST_DATABASE_URL: postgresql://postgres:postgres@db/postgres
+      FASTEMBED_CACHE_PATH: /models
     depends_on:
       db:
         condition: service_healthy
