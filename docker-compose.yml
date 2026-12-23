@@ -56,8 +56,10 @@ services:
     user: root  # it writes its caches into the mounted checkout, whoever owns that
     volumes:
       - ./backend:/app
+      - models:/models
     environment:
       TEST_DATABASE_URL: postgresql://postgres:postgres@db/postgres
+      FASTEMBED_CACHE_PATH: /models
     depends_on:
       db:
         condition: service_healthy
