@@ -51,7 +51,8 @@ def work(pool, reader):
 
     async def run_one(settings):
         lease = await claim(pool, settings.lease_seconds, settings.max_attempts)
-        await worker.process(pool, lease, reader, settings)
+        wait = worker.ProviderWait(worker.PROVIDER_RETRY_SECONDS)
+        await worker.process(pool, lease, reader, settings, wait)
         return lease
 
     return run_one
@@ -531,3 +532,55 @@ async def test_the_provider_is_tried_again_every_minute(
 
     settings.cloudflare_base_url = fake_ai()
     await wait_for(pool, "SELECT 1 FROM documents WHERE status = 'ready'")  # by itself
+
+
+async def test_a_document_of_another_worker_is_not_left_for_the_slow_poll(
+    pool, add_pdf, fake_ai, configure, running, monkeypatch, claimed
+):
+    monkeypatch.setattr(worker, "BUSY_SECONDS", 0.5)
+    await add_pdf(make_pdf(["one"]))
+    lease = await claim(pool, 60, 3)  # by the worker of the old deployment
+    running(configure(fake_ai(), idle_poll_seconds=600))
+    await claimed(1)
+    await asyncio.sleep(1.5)
+
+    # it stops, and its wake file is on another disk
+    await queue.retry_later(pool, lease, 1, count_attempt=False)
+
+    async with asyncio.timeout(6):
+        await wait_for(pool, "SELECT 1 FROM documents WHERE status = 'ready'")
+
+
+async def test_a_document_that_keeps_failing_is_downloaded_ever_less_often(
+    pool, add_pdf, configure, running, monkeypatch
+):
+    """The test call succeeds each time, and each claim downloads the whole file."""
+    assert worker.MAX_PROVIDER_RETRY_SECONDS == 900
+    monkeypatch.setattr(worker, "PROVIDER_RETRY_SECONDS", 0.1)
+    monkeypatch.setattr(worker, "MAX_PROVIDER_RETRY_SECONDS", 0.4)
+    waits, good_batches = [], 0
+
+    async def refuse(texts, settings):
+        nonlocal good_batches
+        if texts != ["hello"]:
+            if not good_batches:
+                raise ProviderUnavailable("Cloudflare answered 429")
+            good_batches -= 1
+        return [vector(text) for text in texts]
+
+    async def spy(pool, lease, seconds, count_attempt):
+        nonlocal good_batches
+        waits.append(seconds)
+        good_batches = int(len(waits) == 4)
+        await queue.retry_later(pool, lease, seconds, count_attempt)
+
+    monkeypatch.setattr(worker, "embed", refuse)
+    monkeypatch.setattr(worker, "retry_later", spy)
+    await add_pdf(make_pdf(["one", "two"]))
+    running(configure("", pages_per_batch=1))
+
+    async with asyncio.timeout(20):
+        while len(waits) < 6:
+            await asyncio.sleep(0.02)
+
+    assert waits[:6] == [0.1, 0.2, 0.4, 0.4, 0.1, 0.2]  # the fifth time one page got through

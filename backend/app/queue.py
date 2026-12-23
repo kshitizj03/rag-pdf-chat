@@ -91,6 +91,16 @@ async def claim(pool: AsyncConnectionPool, lease_seconds: int, max_attempts: int
     return Lease(*row) if row else None
 
 
+async def has_unfinished(pool: AsyncConnectionPool) -> bool:
+    """Whether any document waits, for now or for later, or is held by any worker."""
+    async with pool.connection() as conn:
+        cursor = await conn.execute(
+            "SELECT EXISTS (SELECT 1 FROM documents WHERE status IN ('queued', 'processing')"
+            " AND (delete_after IS NULL OR delete_after > now()))"
+        )
+        return (await cursor.fetchone())[0]
+
+
 @asynccontextmanager
 async def _held(pool: AsyncConnectionPool, lease: Lease):
     """A transaction in which nobody else can claim, change or delete the leased document."""
@@ -158,7 +168,7 @@ async def fail(pool: AsyncConnectionPool, lease: Lease, reason: str) -> None:
 
 
 async def retry_later(
-    pool: AsyncConnectionPool, lease: Lease, seconds: int, count_attempt: bool
+    pool: AsyncConnectionPool, lease: Lease, seconds: float, count_attempt: bool
 ) -> None:
     """Put the document back. Without count_attempt, the claim is not held against it."""
     async with _held(pool, lease) as conn:
