@@ -1,0 +1,459 @@
+import random
+import re
+import time
+from uuid import UUID
+
+import pytest
+
+ROW = "Total Company 93,516 91,536 $1,577"
+
+
+@pytest.mark.parametrize(
+    "pieces, text, expected",
+    [
+        (["Total Company", "$ 1,577"], ROW, ["Total Company", "$1,577"]),
+        (["1,577"], "11,577", None),
+        (["1,577"], "1,577.5", None),
+        (["1,577"], "1,577,000", None),
+        (["577"], "1,577", None),
+        (["1,"], "1,577", None),
+        (["(1,577)"], "(1,577) (1,373)", ["(1,577)"]),
+        (["include"], "including", None),
+        (
+            ['the company\'s "own" plan'],
+            "In the Company’s “own”\u00a0\nplan.",
+            ["the Company’s “own”\u00a0\nplan"],
+        ),
+        (["Net sales", "32,765"], "Net sales\n(Millions)\n32,765", ["Net sales", "32,765"]),
+        (["Net sales", "32,765"], "Net sales\n(Millions)\n2018\n32,765", None),
+        (["32,765", "Net sales"], "Net sales 32,765", None),
+        ([], ROW, None),
+        (["\u200b"], ROW, None),
+        (["$"], ROW, None),
+    ],
+)
+def test_locate(pieces, text, expected):
+    from app.citations import locate
+
+    spans = locate(pieces, text)
+    assert (spans and [text[a:b] for a, b in spans]) == expected
+
+
+def test_locate_tries_later_occurrences():
+    from app.citations import locate
+
+    text = "Total assets\n1\n2\n3\nTotal 7"
+    assert locate(["Total", "7"], text) == [(19, 24), (25, 26)]
+
+
+def test_locate_without_a_line_limit():
+    from app.citations import locate
+
+    text = "Net sales\n1\n2\n3\n32,765"
+    assert locate(["Net sales", "32,765"], text) is None
+    assert locate(["Net sales", "32,765"], text, None) == [(0, 9), (16, 22)]
+
+
+def test_a_quote_has_limits():
+    from app.citations import locate
+
+    assert locate(["a"] * 10, "a " * 10)
+    assert locate(["a"] * 11, "a " * 11) is None
+    assert locate(["a" * 600], "a" * 600)
+    assert locate(["a" * 601], "a" * 601) is None
+
+
+def test_split_quote():
+    from app.citations import split_quote
+
+    assert split_quote("... Net sales ... $ 1,577 … 3.5 [...] x....") == [
+        "Net sales",
+        "$ 1,577",
+        "3.5",
+        "x",
+    ]
+
+
+DOCUMENT = UUID("00000000-0000-0000-0000-000000000001")
+PASSAGES = [
+    "Net sales $ 32,765 $ 31,657\nOperating income margins were 22.0 percent. Marketing 12",
+    "Total Company 93,516 91,536 $1,577 $1,373",
+    "Total assets were 8,709 at December 31, 2018. Grants of $5 billion were agreed.",
+]
+SALES = '[1 "Net sales $ 32,765"]'
+CAPEX = '[2 "Total Company ... $ 1,577"]'
+
+
+def check(answer, question="", split=None, passages=PASSAGES):
+    """The events of an answer, neighbouring tokens joined."""
+    from app.citations import Checker
+    from app.search import Hit
+
+    hits = [
+        Hit(DOCUMENT, "3M.pdf", page, f"3M_2018_10K | page {page}", text, page, None)
+        for page, text in enumerate(passages, 61)
+    ]
+    checker = Checker(question, hits)
+    parts = [answer] if split is None else split(answer)
+    events = [event for part in parts for event in checker.feed(part)] + checker.finish()
+    joined = []
+    for event in events:
+        if event["type"] == "token" and joined and joined[-1]["type"] == "token":
+            joined[-1]["text"] += event["text"]
+        else:
+            joined.append(event)
+    return joined
+
+
+def fields(events, type, field):
+    return [event[field] for event in events if event["type"] == type]
+
+
+def flagged(answer, question="", **options):
+    return sum(fields(check(answer, question, **options), "sentence", "numbers"), [])
+
+
+@pytest.mark.parametrize(
+    "answer, expression",
+    [
+        (f"It was 4.8% {SALES} {CAPEX} [= 1,577 / 32,765].", "1,577 / 32,765"),
+        (f"It was 4.8% {SALES} {CAPEX} [1,577 / 32,765].", "1,577 / 32,765"),
+        (f"It was 4.8 percent. {SALES} {CAPEX} [= 1,577÷32,765]", "1,577÷32,765"),
+        (f"It was 4.8% [= 1,577 / 32,765] {SALES} {CAPEX}.", "1,577 / 32,765"),
+        (f"Sales {SALES}. Capex {CAPEX}. That is 4.8% [= 1,577 / 32,765].", "1,577 / 32,765"),
+        (f"The rest was $31.2 billion {SALES} {CAPEX} [= 32,765 − 1,577].", "32,765 − 1,577"),
+        (f"It fell by $31,188 {SALES} {CAPEX} [= -(32,765) + 1,577].", "-(32,765) + 1,577"),
+        (f"It was 51,670,405 {SALES} {CAPEX} [= 1,577 × 32,765].", "1,577 × 32,765"),
+    ],
+)
+def test_checked_sum(answer, expression):
+    events = check(answer)
+    assert fields(events, "sum", "expression") == [expression]
+    assert fields(events, "sentence", "numbers")[-1] == []
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "32,765 - 1,577",  # another result
+        "1,577 / 32,766",  # not quoted
+        "1,577 / 32,765 * 100",
+        "1,577 ** 1,577",
+        "1,577 // 32,765",
+        "1,577 / (32,765 - 32,765)",
+        "(32,765 - 32,765) / (1,577 - 1,577)",
+        "1,577",
+        "1,577(32,765)",
+        "1,577 32,765",
+        "()",
+        "",
+        "__import__('os')",
+        "1,577 / x",
+        "(" * 5000,
+        "1,577 + " + "0" * 100,
+        "9" * 600 + " + 1,577",
+    ],
+)
+def test_sum_that_does_not_check_out(expression):
+    events = check(f"It was 4.8% {SALES} {CAPEX} [= {expression}].")
+    assert fields(events, "sum", "expression") == []
+    assert fields(events, "sentence", "numbers") == [["4.8"]]
+    assert "".join(fields(events, "token", "text")) == "It was 4.8%."
+
+
+def test_deeply_nested_sum():
+    expression = "(" * 40 + "1,577 / 32,765" + ")" * 40
+    events = check(f"It was 4.8% {SALES} {CAPEX} [= {expression}].")
+    assert fields(events, "sum", "expression") == [expression]
+
+
+def test_sum_with_another_result_than_stated():
+    text = "Operating Activities 12,625\nInvesting Activities (2,765)"
+    answer = (
+        'It was $10,858 million [1 "Operating Activities 12,625"] '
+        '[1 "Investing Activities (2,765)"] [= 12,625 - 2,765].'
+    )
+    assert flagged(answer, passages=[text]) == ["10,858"]
+
+
+@pytest.mark.parametrize(
+    "claim, expected",
+    [
+        ("$1,577 million", []),
+        ("$1.577 billion", []),
+        ("$1.6 billion", []),
+        ("$1.6B", []),
+        ("$1.7 billion", ["1.7"]),
+        ("$1.7B", ["1.7"]),
+        ("$8.7 billion", []),
+        ("22%", []),
+        ("22.0 percent", []),
+        ("23%", ["23"]),
+        ("2", ["2"]),
+        ("2 and 2", ["2"]),
+        ("$5 billion", []),
+        ("$5 million", ["5"]),  # the quote says billion
+        ("$2 billion", []),  # 1,577 in millions
+        ("$2.02 billion", ["2.02"]),  # not the year 2018 in millions
+        ("in 3M's 10-K, 10\u2011K, Q4 and COVID-19", []),
+        ("32,765, or 32,765", []),
+        ("December 31,2018", []),
+        ("December 31, 2018", []),
+        ("31 December", []),
+        ("December 30", ["30"]),
+        ("March 12", ["12"]),  # a passage has "Marketing 12"
+        ("$22 million", ["22"]),  # the quote says percent
+        ("in FY2018", []),
+        ("in FY2019", ["2019"]),
+        ("a 12-month period", ["12"]),
+        ("page 63", []),  # in a header
+        ("the 7 markets", []),  # in the question
+        ("7 billion", ["7"]),
+        ("item [2]", []),
+        ("9" * 5000, ["9" * 5000]),
+    ],
+)
+def test_numbers(claim, expected):
+    quotes = (
+        f'{SALES} {CAPEX} [1 "margins were 22.0 percent"] '
+        '[3 "Total assets were 8,709 at December 31, 2018"] [3 "Grants of $5 billion"]'
+    )
+    assert flagged(f"It says {claim} {quotes}.", "What were the 7 markets?") == expected
+
+
+def test_numbers_of_other_quotes():
+    assert flagged(f"Sales were $32,765 million {SALES}. In short, 32,765.") == []
+    assert flagged(f"Sales were $32,765 million. Yes {SALES}.") == ["32,765"]
+    assert flagged('Sales were $32,765 million [1 "Sales of $ 32,765"].') == ["32,765"]
+    assert flagged("Sales were 2018.", "What were 3M's FY2018 sales?", passages=[]) == []
+
+
+def test_rounded_numbers():
+    options = {"passages": ["EPS of 8.89 and a rate of 22.4"]}
+    quote = '[1 "EPS of 8.89 and a rate of 22.4"]'
+    assert flagged(f"It was 8.9 and 22% {quote}.", **options) == []
+    assert flagged(f"There were 9 at 8.8 and 23% {quote}.", **options) == ["9", "8.8", "23"]
+
+
+def test_number_at_the_start():
+    assert flagged("23.5 percent.") == ["23.5"]
+    assert flagged("42.") == ["42"]
+    assert flagged("1. It rose.\n2) It fell.") == []
+
+
+ANSWER = 'Capex was $1,577 million in 2018 [2 "Total Company ... $ 1,577"]. It rose.'
+
+
+@pytest.mark.parametrize("split", [None, list, lambda text: ["", *re.split(r"(?<= )", text)]])
+def test_events_of_an_answer(split):
+    assert check(ANSWER, split=split) == [
+        {"type": "token", "text": "Capex was $1,577 million in 2018"},
+        {
+            "type": "citation",
+            "number": 1,
+            "document_id": str(DOCUMENT),
+            "filename": "3M.pdf",
+            "page": 62,
+            "pieces": ["Total Company", "$ 1,577"],
+            "found": True,
+        },
+        {"type": "token", "text": "."},
+        {"type": "sentence", "no_source": False, "numbers": []},
+        {"type": "token", "text": " It rose."},
+        {"type": "sentence", "no_source": True, "numbers": []},
+        {"type": "done", "declined": False},
+    ]
+
+
+def test_text_is_not_held_back():
+    from app.citations import Checker
+
+    checker = Checker("", [])
+    assert checker.feed("Capex w") == [{"type": "token", "text": "Capex w"}]
+    assert checker.feed("as [") == [{"type": "token", "text": "as"}]
+    assert checker.feed("sic") == [{"type": "token", "text": " [sic"}]
+
+
+@pytest.mark.parametrize(
+    "marker",
+    [
+        '[2, "Total Company"]',
+        "[2: “Total Company”]",
+        '[ 2 "Total Company" ]',
+        '[2 "Total Company" = 5]',
+    ],
+)
+def test_ways_to_write_a_marker(marker):
+    events = check(f"Yes {marker}.")
+    assert fields(events, "citation", "found") == [True]
+    assert fields(events, "token", "text") == ["Yes", "."]
+
+
+def test_brackets_and_quotes_inside_a_quote():
+    text = 'The "own" plan [see note 3] and more] of it'
+    events = check(f'Yes [1 "{text}"].', passages=[text])
+    assert fields(events, "citation", "pieces") == [[text]]
+    assert fields(events, "citation", "found") == [True]
+    assert fields(events, "token", "text") == ["Yes", "."]
+
+
+@pytest.mark.parametrize("space", [" ", "  \n", "\n\n"])
+def test_marker_after_the_full_stop(space):
+    events = check(f"Capex was 1,577.{space}{CAPEX}{space}{SALES}{space}It rose.")
+    assert fields(events, "sentence", "no_source") == [False, True]
+    assert fields(events, "sentence", "numbers") == [[], []]
+    assert fields(events, "token", "text") == ["Capex was 1,577.", f"{space}It rose."]
+
+
+def test_citation_numbers():
+    events = check(f'A {CAPEX} b {SALES} c [2 “total company … $1,577”] d [1 "Total Company"].')
+    assert fields(events, "citation", "number") == [1, 2, 1, 3]
+
+
+def test_quote_that_is_not_there():
+    events = check(
+        'A [1 "Total Company"] [0 "Net sales"] [11 "Net sales"] [999 "Net sales"] [1 "..."].'
+    )
+    citations = [e for e in events if e["type"] == "citation"]
+    assert [c["found"] for c in citations] == [False] * 5
+    assert [c["page"] for c in citations] == [61, None, None, None, 61]
+    assert [c["document_id"] for c in citations[1:4]] == [None] * 3
+    assert fields(events, "sentence", "no_source") == [False]
+
+
+@pytest.mark.parametrize(
+    "rest",
+    [
+        " [",
+        " [2",
+        ' [2 "Total',
+        ' [2 "Total Company"',
+        " [= 1,577",
+        ' [2 "' + "x" * 700 + '"]',
+        " [= " + "1 + " * 200 + "1]",
+        " [" + " " * 800 + "]",
+        ' [2 "' + "x" * 5000,
+    ],
+)
+def test_unfinished_or_overlong_marker(rest):
+    assert check("It rose" + rest) == [
+        {"type": "token", "text": "It rose"},
+        {"type": "sentence", "no_source": True, "numbers": []},
+        {"type": "done", "declined": False},
+    ]
+
+
+def test_text_goes_on_after_an_overlong_marker():
+    events = check('It rose [2 "' + "x" * 900 + '"]. Then\n[2 "' + "x" * 900 + "\nit fell.")
+    assert fields(events, "token", "text") == ["It rose.", " Then", "\nit fell."]
+
+
+@pytest.mark.parametrize("text", ["the [sic] plan", "a [2] b", "[...]", "[2, 3] x", "[[a]", "[2x]"])
+def test_other_brackets_are_text(text):
+    assert fields(check(text), "token", "text") == [text]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "3M Inc. reported it",
+        "Apple Inc. (Apple) reported it",
+        "U.S. sales rose",
+        "the U.S. Treasury",
+        "it was $3.5 million",
+        "it was No. 7",
+        "on Dec. 31 it rose",
+        "1. Sales rose",
+        f"Sales {SALES} were 3.5% higher",
+        "Is it 3.5? yes",
+    ],
+)
+def test_one_sentence(text):
+    assert len(fields(check(text), "sentence", "numbers")) == 1
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "It rose. It fell",
+        "It rose! 3M fell",
+        "It “rose.” It fell",
+        "It rose\nit fell",
+        "It was 3.5. It fell",
+        "No. It fell",
+        "**It rose.** It fell",
+    ],
+)
+def test_two_sentences(text):
+    assert len(fields(check(text), "sentence", "numbers")) == 2
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["The documents don't say.", "The documents don’t say.", " The documents do not say"],
+)
+def test_declined(text):
+    events = check(text, "What was 3M's revenue in 2023?")
+    assert events[-2:] == [
+        {"type": "sentence", "no_source": False, "numbers": []},
+        {"type": "done", "declined": True},
+    ]
+
+
+def test_not_declined():
+    events = check("The documents don't say. Capex was 5.")
+    assert fields(events, "sentence", "no_source") == [False, True]
+    assert events[-1]["declined"] is False
+    assert fields(check("The documents don't say, but it rose."), "sentence", "no_source") == [True]
+    assert check("") == [{"type": "done", "declined": False}]
+
+
+ROW_OF_DOLLARS = "$ 0 " * 400
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "[" * 4000,
+        '"' * 4000,
+        '[2 "' * 1000,
+        "[2" + " " * 4000,
+        "[" + "1" * 4000,
+        "1" * 4000,
+        "1,111" * 800,
+        "1 " * 2000,
+        "[= " + "(" * 4000,
+        "[= 0/0]" * 570,
+        "[= " + "-" * 90 + "0+0]" * 1000,
+        "$ 1 " * 700 + '[1 "' + "$ ... " * 9 + 'x"]' * 50,
+        ('[1 "' + "0 ... " * 9 + 'x"]') * 60,
+        '[1 "0"] [= 0 + 0] ' * 220,
+        "\n" * 4000,
+        "Inc. A " * 570,
+        "December 31 " * 330,
+    ],
+)
+def test_hostile_answers_are_quick(answer):
+    began = time.perf_counter()
+    check(answer, split=list, passages=[ROW_OF_DOLLARS] * 10)
+    assert time.perf_counter() - began < 2
+
+
+def test_random_pieces_change_nothing():
+    rng = random.Random(1)
+    parts = [" ", "\n", ". ", "[", "]", '"', "…", "1,577", "[2 ", "[= ", "/", "Inc.", "It", CAPEX]
+    for _ in range(300):
+        answer = "".join(rng.choices(parts, k=30))
+        cuts = sorted(rng.choices(range(len(answer) + 1), k=5))
+        expected = check(answer)
+        assert (
+            check(
+                answer,
+                split=lambda text: [
+                    text[a:b]
+                    for a, b in zip([0, *cuts], [*cuts, None], strict=True)  # noqa: B023
+                ],
+            )
+            == expected
+        )
+        assert expected[-1]["type"] == "done"
