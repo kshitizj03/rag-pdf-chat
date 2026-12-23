@@ -74,7 +74,7 @@ def file_reads(monkeypatch):
     execute = psycopg.AsyncConnection.execute
 
     async def spy(self, query, *args, **kwargs):
-        if str(query).startswith("SELECT content FROM document_files"):
+        if str(query).startswith("SELECT content"):
             reads.append(query)
         return await execute(self, query, *args, **kwargs)
 
@@ -471,6 +471,39 @@ async def test_page_images_have_a_daily_limit(
     assert await count(pool, "usage_events WHERE kind = 'page'") == 2
 
 
+async def test_cached_file_does_not_outlive_its_document(client, visitor, store, pool):
+    headers, me = await visitor()
+    shared, mine = await store(), await store(me)
+    async with pool.connection() as conn:
+        await conn.execute(
+            "UPDATE documents SET delete_after = now() + interval '3 seconds' WHERE id = %s", [mine]
+        )
+    for document_id in (shared, mine):
+        assert (await client.get(url(document_id), headers=headers)).status_code == 200
+
+    await asyncio.sleep(3.5)
+
+    assert [p.name for p in pages_of(client)._folder.iterdir()] == [f"{shared}.pdf"]
+
+
+async def test_a_document_that_is_left_alone_costs_no_page(
+    client, visitor, store, pool, monkeypatch
+):
+    from app.pdf import PdfTimeout
+
+    def page_png(path, page):
+        raise PdfTimeout
+
+    monkeypatch.setattr(pages_of(client)._reader, "page_png", page_png)
+    headers, me = await visitor()
+    document_id = await store(me)
+
+    responses = [await client.get(url(document_id), headers=headers) for _ in range(3)]
+
+    assert [r.status_code for r in responses] == [503] * 3
+    assert await count(pool, "usage_events WHERE kind = 'page'") == 1  # only the one that was tried
+
+
 async def test_file_deleted_while_it_is_fetched(client, visitor, store, monkeypatch):
     headers, me = await visitor()
     document_id = await store(me)
@@ -478,7 +511,7 @@ async def test_file_deleted_while_it_is_fetched(client, visitor, store, monkeypa
 
     async def delete_after_reading(self, query, *args, **kwargs):
         cursor = await execute(self, query, *args, **kwargs)
-        if str(query).startswith("SELECT content FROM document_files"):
+        if str(query).startswith("SELECT content"):
             response = await client.delete(f"/api/documents/{document_id}", headers=headers)
             assert response.status_code == 204
         return cursor
