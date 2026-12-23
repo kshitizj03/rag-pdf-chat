@@ -684,6 +684,7 @@ def test_other_brackets_are_text(text):
         'The section "Why RAG?" explains it',
         "The brand (Yahoo!) grew",
         "Warner Bros. reported it",
+        "NIKE, INC. REVENUES and ACME CORP. SALES rose",
         "Acme Pty. Ltd. and Acme Pty. reported it",
         "the avg. price, max. length, min. age and resp. the rest",
     ],
@@ -1051,6 +1052,13 @@ def test_growth_uses_one_number_twice():
         ("$8.7 million", "Assets 8,709", "Used in millions of homes. Assets 8,709", []),
         ("$8,709", "Assets 8,709", "(in millions) Assets 8,709", []),
         ("$8.7 million", "Assets 8,709", None, []),
+        # written out
+        ("230,747,000", "Members 230,747", "(in thousands) Members 230,747", []),
+        ("230,747,000", "Members 230,747", "(in millions) Members 230,747", ["230,747,000"]),
+        ("230,747,000", "Members 230,747", None, []),
+        ("230,748,000 or 230,747,100", "Members 230,747", None, ["230,748,000", "230,747,100"]),
+        ("5,000,000", "We employ 5 people", None, ["5,000,000"]),
+        ("2,018,000", "Members in 2018", None, ["2,018,000"]),
         # letters after a number
         ("626M and 626 million parameters", "a total of 626M trainable", None, []),
         ("99M", "It fell", "It fell. The 99M label", []),

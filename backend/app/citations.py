@@ -337,7 +337,10 @@ def _supports(source: Source, number: Number) -> bool:
     decimals = len(number.text.partition(".")[2])
     if number.scale is None:
         if not (decimals or number.percent or source.is_sum):
-            return value == number.value  # "9 cases" isn't the 8.89 of another quote
+            # "9 cases" isn't the 8.89 of another quote. "230,747,000" is a table's 230,747 thousand
+            units = (3, 6, 9) if source.units is None else source.units
+            written_out = () if source.counts or source.scale is not None else units
+            return number.value in (value, *(value.scaleb(unit) for unit in written_out))
         shifts = [source.percent_shift if number.percent else 0]
     elif source.scale is not None:
         shifts = [source.scale - number.scale]
@@ -499,7 +502,7 @@ WORD_START = r"(?:^|[\s(\[\"“*_])"
 # ponytail: "He joined Acme Inc. The company grew" stays one sentence, which only makes the
 # "no source" mark miss the first half. Look at the next word if that matters.
 ABBREVIATION = re.compile(
-    rf"{WORD_START}(?:Inc|Corp|Co|Bros|Ltd|Pty|Mr|Mrs|Ms|Dr|Prof|St|Jr|Sr|Rs|Ph\.D"
+    rf"{WORD_START}(?:Inc|INC|Corp|CORP|Co|CO|Bros|Ltd|LTD|Pty|Mr|Mrs|Ms|Dr|Prof|St|Jr|Sr|Rs|Ph\.D"
     r"|(?i:vs|approx|cf|al|incl|excl)|[A-Za-z](?:\.[A-Za-z])*)\.$"
 )
 # these may also end a sentence, which a capital letter then shows
