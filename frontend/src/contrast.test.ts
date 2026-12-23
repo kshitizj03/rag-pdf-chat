@@ -9,10 +9,8 @@ const read = (block = ""): Colours =>
   Object.fromEntries(
     [...block.matchAll(/--color-([\w-]+): (#[0-9a-f]{6});/g)].map(([, name, hex]) => [name, hex]),
   );
-const both = {
-  marker: read(light).marker,
-  "on-marker": /--on-marker: (#[0-9a-f]{6});/.exec(css)?.[1] ?? "",
-};
+const fixed = (name: string) => new RegExp(`--${name}: (#[0-9a-f]{6});`).exec(css)?.[1] ?? "";
+const both = { marker: fixed("color-marker"), "on-marker": fixed("on-marker") };
 const LIGHT: Colours = { ...read(light), ...both };
 const DARK: Colours = { ...read(dark), ...both };
 
@@ -35,6 +33,10 @@ test.each([
 
 test("dark mode's main button stands out from the background", () => {
   expect(contrast(DARK.marker, DARK.paper)).toBeGreaterThanOrEqual(3);
+});
+
+test("the line of a highlight stands out from the page", () => {
+  expect(contrast(fixed("mark-line"), "#ffffff")).toBeGreaterThanOrEqual(3);
 });
 
 /** As WCAG 2 defines it. */

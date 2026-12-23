@@ -216,10 +216,10 @@ function Blank() {
     <aside aria-label="Source" className="source items-center justify-center gap-6 p-8">
       <svg viewBox="0 0 170 220" aria-hidden="true" className="w-3/5 max-w-80 shadow-page">
         <path fill="#fff" d="M0 0h170v220H0z" />
-        <path fill="#1f2320" d="M18 20h58v5H18z" />
-        <path fill="#ffe14d" d="M14 129h142v10H14z" />
+        <path className="fill-(--on-marker)" d="M18 20h58v5H18z" />
+        <path className="fill-marker" d="M14 129h142v10H14z" />
         {rows.map((y, i) => (
-          <g key={y} fill={y === 132 ? "#1f2320" : "#c9cdc6"}>
+          <g key={y} className={y === 132 ? "fill-(--on-marker)" : "fill-[#c9cdc6]"}>
             <path
               d={`M18 ${y}h${[62, 48, 70, 54, 40, 66][i % 6]}v4h-${[62, 48, 70, 54, 40, 66][i % 6]}z`}
             />

@@ -27,7 +27,9 @@
 }
 
 :root {
-  --on-marker: #1f2320; /* yellow is as bright in dark mode */
+  /* the same in dark mode, where yellow is as bright and the page as white */
+  --on-marker: #1f2320;
+  --mark-line: #8a6d00;
   color-scheme: light dark;
 }
 
@@ -249,12 +251,38 @@
     mix-blend-mode: multiply;
     /* The line is for those who can't see the yellow well. It stays inside the box, below the
        letters: outside it would cross out the next line of a tightly set page. */
-    background: linear-gradient(to top, #8a6d00 max(1px, 12%), var(--color-marker) 0);
+    background: linear-gradient(to top, var(--mark-line) max(1px, 12%), var(--color-marker) 0);
     transform-origin: left;
     scroll-margin: 1.5rem;
 
     @media (prefers-reduced-motion: no-preference) {
       animation: draw 0.35s ease-out backwards;
+    }
+  }
+
+  /* High contrast drops backgrounds and shadows. The padding makes room for the borders. */
+  @media (forced-colors: active) {
+    .button {
+      border: 1px solid;
+      padding: calc(--spacing(2.5) - 1px) calc(--spacing(4.5) - 1px);
+    }
+
+    .cite {
+      border: 1px solid;
+      padding-inline: calc(0.45em - 1px);
+      line-height: calc(1.5rem - 2px);
+
+      &[aria-current] {
+        border: 3px solid Highlight;
+        padding-inline: calc(0.45em - 3px);
+        line-height: calc(1.5rem - 6px);
+      }
+    }
+
+    /* its own colours stay: the page is white in every theme, and Highlight can be too light for it */
+    mark {
+      forced-color-adjust: none;
+      outline: 1px solid Highlight;
     }
   }
 
