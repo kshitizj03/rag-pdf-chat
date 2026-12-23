@@ -33,6 +33,7 @@ const CITATION: Citation = {
   document_id: "d1",
   filename: "3M_2018_10K.pdf",
   page: 39,
+  passage: 0,
   pieces: ["Purchases of property", "(1,577)"],
   found: true,
 };
@@ -151,7 +152,12 @@ test("a citation has a name, and opens its page with the words highlighted", asy
   expect(pageImage).toHaveBeenCalledOnce();
   expect(pageImage.mock.calls[0].slice(0, 2)).toEqual(["d1", 39]);
   expect(boxes).toHaveBeenCalledOnce();
-  expect(boxes.mock.calls[0].slice(0, 3)).toEqual(["d1", 39, ["Purchases of property", "(1,577)"]]);
+  expect(boxes.mock.calls[0].slice(0, 4)).toEqual([
+    "d1",
+    39,
+    0,
+    ["Purchases of property", "(1,577)"],
+  ]);
   fireEvent.load(screen.getByRole("img", { name: "Page 39 of 3M_2018_10K.pdf" }));
   expect(document.querySelectorAll("mark")).toHaveLength(1);
   await send(token(" in 2018."), end(), DONE);
@@ -193,7 +199,7 @@ test("a citation of a passage that doesn't exist can't be opened", async () => {
   await put("Capex?");
   await send(
     token("One"),
-    cite({ document_id: null, filename: null, page: null, found: false }),
+    cite({ document_id: null, filename: null, page: null, passage: null, found: false }),
     end(),
     DONE,
   );

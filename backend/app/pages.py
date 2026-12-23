@@ -231,8 +231,38 @@ async def page_image(
     return Response(png, media_type="image/png", headers=headers)
 
 
-def _boxes(words: list[tuple], pieces: list[str]) -> list[list[float]]:
-    """One box for each piece and line of the page, or none if the pieces aren't all there."""
+def _joined(text: str) -> str:
+    return "".join(text.split())
+
+
+def _find(pieces: list[str], passage: str, page: str) -> list[tuple[int, int]]:
+    """Where on the page the checker found the pieces in the passage. Empty if that isn't certain.
+
+    A passage has the page's words in the page's order, but other whitespace between them.
+    """
+    body, wanted = _joined(page), _joined(passage)
+    start = body.find(wanted)
+    if start >= 0 and body.find(wanted, start + 1) < 0:
+        at = [i for i, c in enumerate(page) if not c.isspace()][start:]
+        return [
+            (at[len(_joined(passage[:first]))], at[len(_joined(passage[:last])) - 1] + 1)
+            for first, last in locate(pieces, passage) or []
+        ]
+
+    # Now and then the words of two columns come in another order. Then the quote must stand on the
+    # page only once: it must be gone when any end of a piece is blotted out. That end can't be a
+    # full stop, which `locate` may do without.
+    pieces = [*pieces[:-1], pieces[-1].rstrip(".,")]
+    spans = locate(pieces, page) or []
+    ends = {i for first, last in spans for i in (first, last - 1)}
+    if any(locate(pieces, f"{page[:i]}\0{page[i + 1 :]}") for i in ends):
+        return []
+    return spans
+
+
+def _boxes(words: list[tuple], passage: str, pieces: list[str]) -> list[list[float]]:
+    """One box for each piece of the quote and line of the page, or none if its place on the page
+    isn't certain."""
     text, placed, line, above = "", [], 0, None
     for x0, y0, x1, y1, word in words:
         if above:
@@ -245,11 +275,9 @@ def _boxes(words: list[tuple], pieces: list[str]) -> list[list[float]]:
         above = y0, y1
         placed.append((len(text), len(text) + len(word), line, (x0, y0, x1, y1)))
         text += word
-    # first as lines that follow each other, then wherever on the page the pieces are
-    spans = locate(pieces, text) or locate(pieces, text, max_skipped_lines=None) or []
 
     boxes = []
-    for first, last in spans:
+    for first, last in _find(pieces, passage, text):
         lines = {}
         for start, end, line, (x0, y0, x1, y1) in placed:
             if start < last and end > first:
@@ -260,6 +288,7 @@ def _boxes(words: list[tuple], pieces: list[str]) -> list[list[float]]:
 
 
 class Quote(BaseModel):
+    passage: int  # its position on the page
     pieces: Annotated[list[str], Field(min_length=1, max_length=MAX_PIECES)]
 
     @field_validator("pieces")
@@ -278,5 +307,14 @@ async def page_boxes(
     request: Request,
     visitor_id: int = Depends(current_visitor),
 ):
-    search = partial(_boxes, pieces=quote.pieces)
+    async with request.app.state.pool.connection() as conn:
+        visible = await visible_documents(conn, visitor_id, only=[document_id])
+        cursor = await conn.execute(
+            "SELECT text FROM passages WHERE document_id = ANY(%s) AND page = %s AND position = %s",
+            [visible, page, quote.passage],
+        )
+        row = await cursor.fetchone()
+    if row is None:
+        raise HTTPException(404, "No such passage.")
+    search = partial(_boxes, passage=row[0], pieces=quote.pieces)
     return {"boxes": await _read(request, visitor_id, document_id, "page_words", page, search)}

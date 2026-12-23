@@ -13,6 +13,7 @@ import pymupdf
 import pytest
 import uvicorn
 
+from app.passages import split_page
 from tests.pdfs import ink, make_hanging_pdf, make_page, make_pdf
 
 PDF = make_pdf(["one", "two", "three"])
@@ -38,13 +39,28 @@ async def client(make_client, shared_child):
 
 
 @pytest.fixture
-def store(make_document, pool):
-    """`await store(visitor_id)` is a document with its file, and returns its id."""
+def store(make_document, pool, shared_child, tmp_path):
+    """`await store(visitor_id)` is a document with its file, and returns its id.
 
-    async def make(visitor_id=None, data=PDF, **kwargs):
+    `read=True` adds its passages, as the worker makes them. `passages` are texts for page 1.
+    """
+
+    async def make(visitor_id=None, data=PDF, read=False, passages=(), **kwargs):
         document_id = await make_document(visitor_id, **kwargs)
+        rows = [(1, position, text) for position, text in enumerate(passages)]
+        if read:
+            path = tmp_path / "read.pdf"
+            path.write_bytes(data)
+            texts = shared_child.read_pages(path, 0, shared_child.page_count(path))
+            for page, text in enumerate(texts, 1):
+                rows += [(page, p.position, p.text) for p in split_page(text, page, "a.pdf")]
         async with pool.connection() as conn:
             await conn.execute("INSERT INTO document_files VALUES (%s, %s)", [document_id, data])
+            await conn.cursor().executemany(
+                "INSERT INTO passages (document_id, page, position, header, text, embedding)"
+                " VALUES (%s, %s, %s, '', %s, array_fill(0, ARRAY[384])::vector)",
+                [(document_id, *row) for row in rows],
+            )
         return document_id
 
     return make
@@ -202,11 +218,17 @@ async def test_deleting_a_document_removes_its_file(client, visitor, store):
 
 async def test_no_connection_is_held_while_waiting_for_the_reader(client, visitor, store):
     headers, me = await visitor()
-    documents = [await store(me), await store(me)]
+    image, words = await store(me), await store(me, read=True)
+    body = {"passage": 0, "pieces": ["one"]}
     pool = client._transport.app.state.pool
 
     async with pages_of(client)._turn:  # the reader is busy
-        requests = [asyncio.create_task(client.get(url(d), headers=headers)) for d in documents]
+        requests = [
+            asyncio.create_task(client.get(url(image), headers=headers)),
+            asyncio.create_task(
+                client.post(f"/api/documents/{words}/pages/1/boxes", headers=headers, json=body)
+            ),
+        ]
         await asyncio.sleep(1)
         stats = pool.get_stats()
         assert not any(request.done() for request in requests)
@@ -276,13 +298,15 @@ async def status(port, headers, path) -> int:
 
 
 @pytest.mark.parametrize(
-    "path,body", [("1.png", ""), ("1/boxes", '{"pieces": ["one"]}')], ids=["image", "boxes"]
+    "path,body",
+    [("1.png", ""), ("1/boxes", '{"passage": 0, "pieces": ["one"]}')],
+    ids=["image", "boxes"],
 )
 async def test_client_that_left_is_not_served(
     settings, visitor, store, file_reads, shared_child, path, body
 ):
     headers, me = await visitor()
-    document_id = await store(me)
+    document_id = await store(me, read=True)
     async with real_server(settings) as (app, port):
         own, app.state.pages._reader = app.state.pages._reader, shared_child
         async with app.state.pages._turn:  # the reader is busy
@@ -475,11 +499,11 @@ async def test_close_repeats_the_kill_without_blocking(client, visitor, store, p
     await request
 
 
-async def boxes(client, headers, document_id, *pieces, page=1):
+async def boxes(client, headers, document_id, *pieces, page=1, passage=0):
     response = await client.post(
         f"/api/documents/{document_id}/pages/{page}/boxes",
         headers=headers,
-        json={"pieces": list(pieces)},
+        json={"passage": passage, "pieces": list(pieces)},
     )
     assert response.status_code == 200, response.text
     return response.json()["boxes"]
@@ -515,14 +539,15 @@ def row_box(y):
 async def test_boxes_are_where_the_words_are(client, visitor, store, rotation):
     headers, me = await visitor()
     data = make_page([(72, 100, "Capital expenditure"), (300, 500, "was 1,577.")], rotation)
-    document_id = await store(me, data=data)
+    document_id = await store(me, data=data, read=True)
 
     [box] = await boxes(client, headers, document_id, "Capital expenditure")
     assert box == around("Capital expenditure", 72, 100)
-    first, second = await boxes(client, headers, document_id, "Capital", "1,577")
-    assert first == around("Capital", 72, 100)
+    [box] = await boxes(client, headers, document_id, "Capital")
+    assert box == around("Capital", 72, 100)
+    [box] = await boxes(client, headers, document_id, "1,577")
     before = 300 + pymupdf.get_text_length("was ")
-    assert second == around("1,577.", before, 500)
+    assert box == around("1,577.", before, 500)
 
 
 @pytest.mark.parametrize("rotation", [0, 90, 180, 270])
@@ -530,7 +555,7 @@ async def test_boxes_on_a_cropped_page_cover_the_ink(client, visitor, store, rot
     headers, me = await visitor()
     with pymupdf.open(stream=make_page([(200, 300, "Revenue")], rotation)) as doc:
         doc[0].set_cropbox(doc[0].mediabox + (40, 60, -90, -30))
-        document_id = await store(me, data=doc.tobytes())
+        document_id = await store(me, data=doc.tobytes(), read=True)
 
     [[x0, y0, x1, y1]] = await boxes(client, headers, document_id, "Revenue")
     left, right, top, bottom = ink((await client.get(url(document_id), headers=headers)).content)
@@ -540,7 +565,7 @@ async def test_boxes_on_a_cropped_page_cover_the_ink(client, visitor, store, rot
 
 async def test_pieces_that_stand_together_win(client, visitor, store):
     headers, me = await visitor()
-    document_id = await store(me, data=make_page(TABLES))
+    document_id = await store(me, data=make_page(TABLES), read=True)
 
     # the first "Total Company" is several lines from "310"
     label, figure = await boxes(client, headers, document_id, "Total Company", "310")
@@ -550,20 +575,104 @@ async def test_pieces_that_stand_together_win(client, visitor, store):
     assert row == row_box(320)
 
 
-async def test_pieces_far_apart_are_still_found(client, visitor, store):
+async def test_pieces_too_far_apart_for_the_checker_are_not_highlighted(client, visitor, store):
     headers, me = await visitor()
-    document_id = await store(me, data=make_page(TABLES))
+    document_id = await store(me, data=make_page(TABLES), read=True)
 
-    first, second = await boxes(client, headers, document_id, "Segment", "310")
+    assert await boxes(client, headers, document_id, "Segment", "310") == []
 
-    assert first == around("Segment", 72, 100)
-    assert second == around("310", 250, 320)
+
+ROW = "Net income 310"
+# more than one passage holds
+LONG_PAGE = make_page(
+    [
+        (72, 60, ROW),
+        *[(72, 80 + 15 * n, f"{n} words that fill one line of this long page") for n in range(46)],
+        (72, 790, ROW),
+    ]
+)
+
+
+@pytest.mark.parametrize("passage,y", [(0, 60), (1, 790)])
+async def test_the_row_of_the_quoted_passage_is_highlighted(client, visitor, store, passage, y):
+    headers, me = await visitor()
+    document_id = await store(me, data=LONG_PAGE, read=True)
+
+    found = await boxes(client, headers, document_id, "Net income", "310", passage=passage)
+
+    left = 72 + pymupdf.get_text_length("Net income ")
+    assert found == [around("Net income", 72, y), around("310", left, y)]
+
+
+async def test_of_two_rows_in_one_passage_the_checkers_is_highlighted(client, visitor, store):
+    headers, me = await visitor()
+    data = make_page([(72, 100, ROW), (72, 120, "Other income 5"), (72, 140, ROW)])
+    document_id = await store(me, data=data, read=True)
+
+    assert await boxes(client, headers, document_id, ROW) == [around(ROW, 72, 100)]
+
+
+@pytest.mark.parametrize("place", ["document", "page", "visitor", "nowhere"])
+async def test_passage_from_elsewhere_is_refused(client, visitor, store, place):
+    headers, me = await visitor()
+    _, other = await visitor()
+    # the page asked for has passage 0 only
+    document_id = await store(me, data=make_pdf([ROW, "two"]), passages=[ROW])
+    asked, page, passage = document_id, 1, 1
+    if place == "document":
+        await store(me, passages=[ROW, "secret"])
+    elif place == "page":
+        page, passage = 2, 0
+    elif place == "visitor":
+        asked, passage = await store(other, passages=[ROW, "secret"]), 1
+    else:
+        passage = 10**30
+
+    response = await client.post(
+        f"/api/documents/{asked}/pages/{page}/boxes",
+        headers=headers,
+        json={"passage": passage, "pieces": [ROW]},
+    )
+
+    assert response.status_code == 404
+    assert set(response.json()) == {"detail", "request_id"}
+
+
+@pytest.mark.parametrize(
+    "rows,pieces,places",
+    [
+        ([ROW, "Other income 5"], [ROW], [ROW]),
+        ([ROW, "Other income 5"], [f"{ROW}."], [ROW]),
+        ([ROW, "Other income 5", ROW], [ROW], []),
+        # one label, but two figures it could belong to
+        (["Net income", "310", "310"], ["Net income", "310"], []),
+        (["Net income", "310", "5"], ["Net income", "310"], ["Net income", "310"]),
+        (["5 5 5"], ["5 5"], []),
+    ],
+    ids=["once", "own full stop", "twice", "one piece twice", "pieces once", "overlapping"],
+)
+async def test_passage_that_cannot_be_placed(client, visitor, store, rows, pieces, places):
+    headers, me = await visitor()
+    data = make_page([(72, 100 + 20 * n, row) for n, row in enumerate(rows)])
+    document_id = await store(me, data=data, passages=[" ".join(["Otherwise read:", *rows])])
+
+    found = await boxes(client, headers, document_id, *pieces)
+
+    assert found == [around(text, 72, 100 + 20 * n) for n, text in enumerate(places)]
+
+
+async def test_passage_that_stands_on_the_page_twice_has_no_certain_place(client, visitor, store):
+    headers, me = await visitor()
+    data = make_page([(72, 100, ROW), (72, 120, ROW)])
+    document_id = await store(me, data=data, passages=[ROW, ROW])
+
+    assert await boxes(client, headers, document_id, ROW, passage=1) == []
 
 
 async def test_quote_over_two_lines(client, visitor, store):
     headers, me = await visitor()
     lines = [(72, 100, "Net sales rose because"), (72, 116, "of higher prices.")]
-    document_id = await store(me, data=make_page(lines))
+    document_id = await store(me, data=make_page(lines), read=True)
 
     first, second = await boxes(client, headers, document_id, "rose because of higher")
 
@@ -573,9 +682,12 @@ async def test_quote_over_two_lines(client, visitor, store):
 
 async def test_words_cut_by_the_edge_of_the_page(client, visitor, store):
     headers, me = await visitor()
-    document_id = await store(me, data=make_page([(-3, 6, "Revenue"), (570, 845, "Total")]))
+    document_id = await store(
+        me, data=make_page([(-3, 6, "Revenue"), (570, 845, "Total")]), read=True
+    )
 
-    found = await boxes(client, headers, document_id, "Revenue", "Total")
+    found = await boxes(client, headers, document_id, "Revenue")
+    found += await boxes(client, headers, document_id, "Total")
 
     assert len(found) == 2
     assert all(0 <= value <= 1 for box in found for value in box)
@@ -584,7 +696,7 @@ async def test_words_cut_by_the_edge_of_the_page(client, visitor, store):
 @pytest.mark.parametrize("piece", ["Operating income", "Total Company 999", "1,5771,420", "..."])
 async def test_words_that_are_not_there(client, visitor, store, piece):
     headers, me = await visitor()
-    document_id = await store(me, data=make_page(TABLES))
+    document_id = await store(me, data=make_page(TABLES), read=True)
 
     assert await boxes(client, headers, document_id, piece) == []
 
@@ -593,13 +705,18 @@ async def test_words_that_are_not_there(client, visitor, store, piece):
     "body",
     [
         {},
-        {"pieces": []},
-        {"pieces": "secret words"},
-        {"pieces": [7]},
-        {"pieces": ["secret words"] * 11},
-        {"pieces": ["secret words", "x" * 589]},
+        {"passage": 0, "pieces": []},
+        {"passage": 0, "pieces": "secret words"},
+        {"passage": 0, "pieces": [7]},
+        {"passage": 0, "pieces": ["secret words"] * 11},
+        {"passage": 0, "pieces": ["secret words", "x" * 589]},
+        {"pieces": ["secret words"]},
+        {"passage": "secret", "pieces": ["one"]},
     ],
-    ids=["nothing", "none", "text", "number", "too many", "too long"],
+    ids=[
+        *["nothing", "none", "text", "number", "too many", "too long"],
+        *["no passage", "bad passage"],
+    ],
 )
 async def test_bad_quotes_are_refused_and_not_repeated(client, visitor, store, caplog, body):
     headers, me = await visitor()
@@ -615,15 +732,15 @@ async def test_bad_quotes_are_refused_and_not_repeated(client, visitor, store, c
 async def test_longest_quote_is_taken(client, visitor, store):
     headers, me = await visitor()
 
-    assert await boxes(client, headers, await store(me), *["x" * 60] * 10) == []
+    assert await boxes(client, headers, await store(me, read=True), *["x" * 60] * 10) == []
 
 
 async def test_boxes_only_for_what_the_visitor_can_see(client, visitor, store):
     headers, me = await visitor()
     theirs, _ = await visitor()
-    document_id = await store(me)
+    document_id = await store(me, read=True)
     path = f"/api/documents/{document_id}/pages/1/boxes"
-    body = {"pieces": ["one"]}
+    body = {"passage": 0, "pieces": ["one"]}
 
     assert (await client.post(path, json=body)).status_code == 401
     assert (await client.post(path, headers=theirs, json=body)).status_code == 404
@@ -637,7 +754,7 @@ async def test_page_with_absurdly_much_text_is_shown_but_not_searched(client, vi
     with pymupdf.open() as doc:
         text = "\n".join(["word " * 100] * 800)  # 400,000 characters
         doc.new_page().insert_text((10, 10), text, fontsize=1, lineheight=1.0)
-        document_id = await store(me, data=doc.tobytes(deflate=True))
+        document_id = await store(me, data=doc.tobytes(deflate=True), passages=["word"])
 
     assert await boxes(client, headers, document_id, "word") == []
     assert (await client.get(url(document_id), headers=headers)).status_code == 200
@@ -712,11 +829,11 @@ async def test_a_failing_document_is_left_alone_longer_each_time(
 
 async def test_body_limit_fits_the_longest_quote(client, visitor, store, caplog):
     headers, me = await visitor()
-    path = f"/api/documents/{await store(me)}/pages/1/boxes"
+    path = f"/api/documents/{await store(me, read=True)}/pages/1/boxes"
     headers["Content-Type"] = "application/json"
     # 600 characters that JSON writes as 12 bytes each
-    longest = json.dumps({"pieces": ["\N{GRINNING FACE}" * 60] * 10})
-    huge = json.dumps({"pieces": ["one"], "more": "secret words " * 1000})
+    longest = json.dumps({"passage": 0, "pieces": ["\N{GRINNING FACE}" * 60] * 10})
+    huge = json.dumps({"passage": 0, "pieces": ["one"], "more": "secret words " * 1000})
 
     assert (await client.post(path, headers=headers, content=longest)).status_code == 200
     response = await client.post(path, headers=headers, content=huge)
@@ -732,10 +849,10 @@ async def test_search_keeps_the_visitors_turn_but_not_the_readers(
 
     mine, me = await visitor()
     theirs, other = await visitor()
-    my_document, their_document = await store(me), await store(other)
+    my_document, their_document = await store(me, read=True), await store(other)
     searching, started, finish = [], threading.Event(), threading.Event()
 
-    def slow(words, pieces):
+    def slow(words, passage, pieces):
         searching.append(pieces)
         started.set()
         finish.wait(10)
