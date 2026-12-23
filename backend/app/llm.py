@@ -2,6 +2,7 @@
 
 import json
 import logging
+import re
 import time
 from collections.abc import AsyncIterator
 
@@ -85,7 +86,7 @@ async def stream_chat(
         "temperature": 0,
         "max_tokens": max_tokens,
     }
-    done = False
+    done, finish_reason, answered = False, None, False
     deadline = time.monotonic() + ANSWER_SECONDS
     try:
         async with (
@@ -112,19 +113,25 @@ async def stream_chat(
                 if data == b"[DONE]":
                     done = True
                     break
-                text, finished, counts = _parse(data)
-                done = done or finished
+                text, reason, counts = _parse(data)
+                finish_reason = reason or finish_reason
                 if usage is not None:
                     usage.update(counts)
                 if text:
+                    answered = True
                     yield text
     except httpx.RequestError as error:
         # `from None`: httpx quotes an illegal header value, which would be the key
         logger.warning("model request failed: %s", type(error).__name__)
         raise ProviderUnavailable(f"model: {type(error).__name__}") from None
-    if not done:
+    if not (done or finish_reason):
         logger.warning("model stream was cut")
         raise ProviderUnavailable("the model's answer was cut")
+    if not answered:
+        # e.g. the whole budget went into hidden reasoning. Known values only: it is outside text.
+        known = finish_reason if finish_reason in ("stop", "length", "content_filter") else "other"
+        logger.warning("model answered no text, finish_reason %s", known)
+        raise ProviderUnavailable("the model answered no text")
 
 
 async def _lines(response: httpx.Response) -> AsyncIterator[bytes]:
@@ -137,16 +144,23 @@ async def _lines(response: httpx.Response) -> AsyncIterator[bytes]:
     yield rest
 
 
-def _parse(data: bytes) -> tuple[str, bool, dict]:
-    """One event's text, whether it ends the answer, and its token counts."""
+def _parse(data: bytes) -> tuple[str, str | None, dict]:
+    """One event's text, finish_reason and token counts. An error event raises."""
     try:
         event = json.loads(data)
         choice = (event.get("choices") or [{}])[0]
         text = (choice.get("delta") or {}).get("content") or ""
-        return text, bool(choice.get("finish_reason")), dict(event.get("usage") or {})
+        reason = choice.get("finish_reason")
+        counts = dict(event.get("usage") or {})
+        failed = event.get("error") or reason == "error"
     except (ValueError, LookupError, TypeError, AttributeError):
         # `from None`: these errors can hold the event, which is part of the answer
+        logger.warning("model sent an event that can't be read")
         raise ProviderUnavailable("the model sent an event that can't be read") from None
+    if failed:
+        logger.warning("model sent an error in its stream")
+        raise ProviderUnavailable("the model sent an error")
+    return text, reason, counts
 
 
 def _refusal(response: httpx.Response) -> Exception:
@@ -158,4 +172,14 @@ def _refusal(response: httpx.Response) -> Exception:
     if status in (401, 403, 408, 410, 429) or response.is_server_error:
         return ProviderUnavailable(f"the model answered {status}")
     # codes only: a message from outside could repeat what we sent
-    return RuntimeError(f"the model answered {status}, error codes {_error_codes(response)}")
+    return RuntimeError(f"the model answered {status}, error codes {_codes(response)}")
+
+
+def _codes(response: httpx.Response) -> list:
+    """Cloudflare's error codes, or the one of an OpenAI-shaped error if it looks like a code."""
+    try:
+        code = response.json()["error"]["code"]
+    except (ValueError, LookupError, TypeError):
+        return _error_codes(response)
+    short = isinstance(code, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", code)
+    return [code] if short or type(code) is int else []

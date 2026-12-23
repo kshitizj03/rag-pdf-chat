@@ -343,3 +343,72 @@ async def test_other_status_is_an_ordinary_error(scripted, caplog):
 
     assert not isinstance(error.value, ProviderUnavailable)
     assert_private(error.value, caplog)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        events(delta(ANSWER), {"error": {"message": KEY}, **delta("", "error")}),
+        events(delta(ANSWER), {"error": {"message": KEY}}),
+        events(delta(ANSWER), delta("", "error")),
+    ],
+)
+async def test_error_inside_the_stream_is_unavailable(scripted, caplog, body):
+    url, _ = scripted(200, body)
+
+    with pytest.raises(ProviderUnavailable) as error:
+        await collect(cloudflare(url))
+
+    assert logged(caplog) == [("WARNING", "model sent an error in its stream")]
+    assert_private(error.value, caplog)
+
+
+async def test_unreadable_event_is_logged(scripted, caplog):
+    url, _ = scripted(200, f"data: {ANSWER}\n\n")
+
+    with pytest.raises(ProviderUnavailable):
+        await collect(cloudflare(url))
+
+    assert logged(caplog) == [("WARNING", "model sent an event that can't be read")]
+
+
+@pytest.mark.parametrize(
+    "finish_reason, named",
+    [
+        ("stop", "stop"),
+        ("length", "length"),
+        ("content_filter", "content_filter"),
+        (KEY, "other"),
+        (None, "other"),
+    ],
+)
+async def test_answer_without_text_is_unavailable(scripted, caplog, finish_reason, named):
+    url, _ = scripted(200, events(delta("", finish_reason)))
+
+    with pytest.raises(ProviderUnavailable) as error:
+        await collect(cloudflare(url))
+
+    assert logged(caplog) == [("WARNING", f"model answered no text, finish_reason {named}")]
+    assert_private(error.value, caplog)
+
+
+@pytest.mark.parametrize(
+    "code, shown",
+    [
+        ("model_not-found_2", "['model_not-found_2']"),
+        (1234, "[1234]"),
+        ("secret-question about capex?", "[]"),
+        ("x" * 65, "[]"),
+        ({"a": ANSWER}, "[]"),
+        (None, "[]"),
+    ],
+)
+async def test_openai_error_code(scripted, caplog, code, shown):
+    body = {"error": {"code": code, "type": QUESTION, "message": f"{KEY} {ANSWER}"}}
+    url, _ = scripted(404, json.dumps(body))
+
+    with pytest.raises(RuntimeError) as error:
+        await collect(cloudflare(url))
+
+    assert str(error.value) == f"the model answered 404, error codes {shown}"
+    assert_private(error.value, caplog)
