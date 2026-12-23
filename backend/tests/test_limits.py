@@ -133,21 +133,23 @@ def test_client_ip(settings, header, value, expected):
     assert client_ip(request, settings.model_copy(update={"client_ip_header": header})) == expected
 
 
-async def test_addresses_that_share_a_limit(pool):
+async def ip_hashes(pool, *addresses):
     from app.limits import record
 
     async with pool.connection() as conn:
-        for ip in (
-            "2001:db8:0:1::1",
-            "2001:db8:0:1:ffff::2",  # same /64
-            "2001:db8:0:2::1",
-            "1.2.3.4",
-            "::ffff:1.2.3.4",  # the same IPv4 client on a dual-stack socket
-            "::ffff:5.6.7.8",
-        ):
+        for ip in addresses:
             await record(conn, "upload", 1, ip, 0, 0, 0, salt="s")
         cursor = await conn.execute("SELECT ip_hash FROM usage_events ORDER BY id")
-        a, b, c, d, e, f = [row[0] for row in await cursor.fetchall()]
+        return [row[0] for row in await cursor.fetchall()]
+
+
+async def test_ipv6_addresses_of_one_48_share_a_limit(pool):
+    a, b, c = await ip_hashes(pool, "2001:db8:1:1::1", "2001:db8:1:2::1", "2001:db8:2::1")
 
     assert a == b != c
-    assert d == e != f
+
+
+async def test_ipv4_client_on_a_dual_stack_socket_is_the_same_client(pool):
+    a, b, c = await ip_hashes(pool, "1.2.3.4", "::ffff:1.2.3.4", "::ffff:5.6.7.8")
+
+    assert a == b != c

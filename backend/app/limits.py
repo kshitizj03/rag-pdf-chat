@@ -42,8 +42,8 @@ def _ip_hash(ip: str, salt: str) -> bytes:
         pass
     else:
         if isinstance(address, IPv6Address):
-            # one client usually holds a whole /64, but a mapped IPv4 address is a single client
-            address = address.ipv4_mapped or IPv6Address(int(address) >> 64 << 64)
+            # one client can hold a whole /48, but a mapped IPv4 address is a single client
+            address = address.ipv4_mapped or IPv6Address(int(address) >> 80 << 80)
         ip = str(address)
     return hmac.digest(salt.encode(), ip.encode(), "sha256")
 
