@@ -87,6 +87,29 @@ ROW = "Total Company 93,516 91,536 $1,577"
         (["Cafe\u0301"], "The Caf\u00e9 rose", ["Caf\u00e9"]),
         (["Cafe"], "The Caf\u00e9 rose", None),
         (["Cafe"], "The Cafe\u0301 rose", None),
+        (["L'opération est"], "L'opé-\nration est", ["L'opé-\nration est"]),
+        (["L'opération est"], "L'ope\u0301-\nration est", ["L'ope\u0301-\nration est"]),
+        # marks that aren't part of a word
+        (["Scotch"], "Scotch™ brand", ["Scotch"]),
+        (["Scotch brand"], "Scotch™ brand", ["Scotch™ brand"]),
+        (["Scotch brand"], "Scotch® brand", ["Scotch® brand"]),
+        (["Scotch™ brand"], "Scotch brand", ["Scotch brand"]),
+        # negations
+        (["The company can"], "The company can't pay", None),
+        (["The company can"], "The company can’t pay", None),
+        (["The company can't"], "The company can’t pay", ["The company can’t"]),
+        (["compliant"], "The firm was non-compliant", None),
+        (["compliant"], "Non-compliant", None),
+        (["compliant"], "Anon-compliant", ["compliant"]),
+        (
+            ["The firm was non-compliant"],
+            "The firm was non-compliant",
+            ["The firm was non-compliant"],
+        ),
+        (["3M"], "3M's net sales", ["3M"]),
+        (["3M"], "3M’s net sales", ["3M"]),
+        (["opération"], "l'opération", ["opération"]),
+        (["the"], "the 'test' passed", ["the"]),
     ],
 )
 def test_locate(pieces, text, expected):

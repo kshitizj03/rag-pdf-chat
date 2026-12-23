@@ -24,9 +24,14 @@ SAME = {
     **dict.fromkeys("“”„‟″", '"'),
     **dict.fromkeys(DASHES, "-"),
     **dict.fromkeys("\u00ad\u200b\u200c\u200d\u2060\ufeff", ""),  # invisible
+    **dict.fromkeys("™®©", ""),  # a quote may leave them out
 }
 LINE_HYPHEN = "\u00ad"  # in a plain text: the hyphen of a word that a line's end may have broken
-BROKEN_WORD = re.compile(r"(?<=[^\W\d_])[-\u2010\u2011\u00ad](?=[^\S\n]*+\n\s*+[^\W\d_])")
+BROKEN_WORD = re.compile(
+    r"(?<=[^\W\d_]|[\u0300-\u036f])[-\u2010\u2011\u00ad](?=[^\S\n]*+\n\s*+[^\W\d_])"
+)
+NOT_BEFORE = re.compile(r"(?:^|[\W_])non-$")
+NOT_AFTER = re.compile(r"'t(?![^\W_])")  # can't, but not 3M's
 
 
 def _in_word(c: str) -> bool:
@@ -76,7 +81,9 @@ def _cuts(body: str, at: list[int], i: int) -> bool:
     before, after = body[i - 1], body[i]
     if at[i - 1] == at[i] or LINE_HYPHEN in (before, after):
         return True
-    if _in_word(before) and _in_word(after):
+    if _in_word(before) and (_in_word(after) or NOT_AFTER.match(body, i)):
+        return True
+    if NOT_BEFORE.search(body[max(i - 5, 0) : i]):
         return True
     if after in ".,":
         return before.isdigit() and body[i + 1 : i + 2].isdigit()
@@ -90,7 +97,7 @@ def _pattern(piece: str) -> re.Pattern:
         if c in ("-", LINE_HYPHEN):
             parts.append(f"[-{LINE_HYPHEN}]")
         else:
-            if i and c.isalpha() and piece[i - 1].isalpha():
+            if i and c.isalpha() and _in_word(piece[i - 1]):
                 parts.append(f"{LINE_HYPHEN}?")
             parts.append(re.escape(c))
     return re.compile("".join(parts))
