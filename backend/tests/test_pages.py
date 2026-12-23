@@ -13,9 +13,28 @@ import pymupdf
 import pytest
 import uvicorn
 
-from tests.pdfs import make_hanging_pdf, make_page, make_pdf
+from tests.pdfs import ink, make_hanging_pdf, make_page, make_pdf
 
 PDF = make_pdf(["one", "two", "three"])
+
+
+@pytest.fixture(scope="module")
+def shared_child():
+    """Starting a child takes seconds, so the tests that leave it alone use this one."""
+    from app.pdf import PdfReader
+
+    reader = PdfReader(timeout_seconds=20)
+    yield reader
+    reader.close()
+
+
+@pytest.fixture
+async def client(make_client, shared_child):
+    client = await make_client()
+    pages = client._transport.app.state.pages
+    own, pages._reader = pages._reader, shared_child
+    yield client
+    pages._reader = own  # so that closing the app leaves the shared child running
 
 
 @pytest.fixture
@@ -259,10 +278,13 @@ async def status(port, headers, path) -> int:
 @pytest.mark.parametrize(
     "path,body", [("1.png", ""), ("1/boxes", '{"pieces": ["one"]}')], ids=["image", "boxes"]
 )
-async def test_client_that_left_is_not_served(settings, visitor, store, file_reads, path, body):
+async def test_client_that_left_is_not_served(
+    settings, visitor, store, file_reads, shared_child, path, body
+):
     headers, me = await visitor()
     document_id = await store(me)
     async with real_server(settings) as (app, port):
+        own, app.state.pages._reader = app.state.pages._reader, shared_child
         async with app.state.pages._turn:  # the reader is busy
             path = f"/api/documents/{document_id}/pages/{path}"
             sent = [await send(port, headers, path, body) for _ in range(3)]
@@ -274,6 +296,7 @@ async def test_client_that_left_is_not_served(settings, visitor, store, file_rea
 
         assert file_reads == []
         assert await status(port, headers, url(document_id)) == 200
+        app.state.pages._reader = own
 
 
 async def test_hanging_document_does_not_hold_up_others(settings, visitor, store):
@@ -295,7 +318,8 @@ async def test_hanging_document_does_not_hold_up_others(settings, visitor, store
 async def test_failed_document_is_not_tried_again_for_a_while(client, visitor, store, monkeypatch):
     from app import pages
 
-    monkeypatch.setattr(pages, "FAILED_SECONDS", 1)
+    now = 0
+    monkeypatch.setattr(pages, "time", SimpleNamespace(monotonic=lambda: now))
     headers, me = await visitor()
     bad, good = await store(me, data=b"%PDF-1.7 junk"), await store(me)
     reader, calls = pages_of(client)._reader, []
@@ -307,18 +331,23 @@ async def test_failed_document_is_not_tried_again_for_a_while(client, visitor, s
     assert len(calls) == 1
     assert (await client.get(url(good), headers=headers)).status_code == 200
 
-    await asyncio.sleep(1.1)
+    now = pages.FAILED_SECONDS + 1
     assert (await client.get(url(bad), headers=headers)).status_code == 503
     assert len(calls) == 3
 
 
 async def test_only_so_many_failures_are_remembered(client, visitor, store, monkeypatch):
     from app import pages
+    from app.pdf import BadPdf
+
+    def unreadable(path, page):
+        raise BadPdf("unreadable")
 
     monkeypatch.setattr(pages, "MAX_FAILED", 2)
+    monkeypatch.setattr(pages_of(client)._reader, "page_png", unreadable)
     headers, me = await visitor()
     for _ in range(3):
-        bad = await store(me, data=b"%PDF-1.7 junk")
+        bad = await store(me)
         assert (await client.get(url(bad), headers=headers)).status_code == 503
 
     assert len(pages_of(client)._failed) == 2
@@ -504,16 +533,9 @@ async def test_boxes_on_a_cropped_page_cover_the_ink(client, visitor, store, rot
         document_id = await store(me, data=doc.tobytes())
 
     [[x0, y0, x1, y1]] = await boxes(client, headers, document_id, "Revenue")
-    image = pymupdf.Pixmap((await client.get(url(document_id), headers=headers)).content)
-    ink = [
-        (x / image.width, y / image.height)
-        for y in range(image.height)
-        for x in range(image.width)
-        if image.pixel(x, y)[0] < 128
-    ]
-    xs, ys = zip(*ink, strict=True)
-    assert [x0, x1] == pytest.approx([min(xs), max(xs)], abs=0.01)
-    assert y0 - 0.005 <= min(ys) and max(ys) <= y1 + 0.005
+    left, right, top, bottom = ink((await client.get(url(document_id), headers=headers)).content)
+    assert [x0, x1] == pytest.approx([left, right], abs=0.01)
+    assert y0 - 0.005 <= top and bottom <= y1 + 0.005
 
 
 async def test_pieces_that_stand_together_win(client, visitor, store):

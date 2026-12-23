@@ -45,3 +45,13 @@ def make_hanging_pdf() -> bytes:
         contents = page.get_contents()[0]
         doc.update_stream(contents, doc.xref_stream(contents) + b" /F Do")
         return doc.tobytes()
+
+
+def ink(png: bytes) -> tuple[float, float, float, float]:
+    """Where the dark pixels of a picture reach: left, right, top, bottom, as fractions of it."""
+    image = pymupdf.Pixmap(png)
+    reds = image.samples[:: image.n]
+    dark = [divmod(i, image.width) for i, red in enumerate(reds) if red < 128]
+    ys, xs = zip(*dark, strict=True)
+    width, height = image.width, image.height
+    return min(xs) / width, max(xs) / width, min(ys) / height, max(ys) / height
