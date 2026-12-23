@@ -564,7 +564,7 @@ async def test_visitor_who_stops_reading(
     """The answer waits for the visitor, and ends when they leave or after STREAM_SECONDS."""
     caplog.set_level(logging.INFO, "app")
     monkeypatch.setattr(questions, "STREAM_SECONDS", 30 if leaves else 3)
-    monkeypatch.setattr(questions, "LAST_EVENT_SECONDS", 0)
+    monkeypatch.setattr(questions, "LAST_EVENT_SECONDS", 0.5)
     # the real one would need seconds for the megabytes that fill the buffers
     every = SimpleNamespace(feed=lambda text: [{"type": "token", "text": text}])
     monkeypatch.setattr(questions, "Checker", lambda *args: every)
