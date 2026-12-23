@@ -134,3 +134,4 @@ async def delete_document(
         )
     if cursor.rowcount == 0:
         raise HTTPException(404, "No such document.")
+    request.app.state.pages.forget(document_id)

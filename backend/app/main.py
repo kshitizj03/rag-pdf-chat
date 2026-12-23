@@ -13,6 +13,10 @@ from starlette.exceptions import HTTPException
 from app.config import Settings, get_settings
 from app.db import migrate, open_pool
 from app.documents import router as documents_router
+from app.logs import describe, set_up_logging
+from app.pages import Pages
+from app.pages import router as pages_router
+from app.questions import router as questions_router
 from app.visitors import router as visitors_router
 
 HEALTH_SECONDS = 4
@@ -24,17 +28,18 @@ def _error(request: Request, status: int, detail: str, headers=None, exc=None) -
     request_id = str(uuid4())
     log.log(
         logging.ERROR if status >= 500 else logging.WARNING,
-        "request %s: %s %s returned %s",
+        "request %s: %s %s returned %s%s",
         request_id,
         request.method,
         request.url.path,
         status,
-        exc_info=exc,
+        f": {describe(exc)}" if exc else "",
     )
     return JSONResponse({"detail": detail, "request_id": request_id}, status, headers)
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
+    set_up_logging()
     settings = settings or get_settings()
     pool = open_pool(settings.database_url)
 
@@ -42,13 +47,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def lifespan(app: FastAPI):
         async with pool:
             await migrate(pool)
-            yield
+            app.state.pages = Pages(settings.pdf_timeout_seconds)
+            try:
+                yield
+            finally:
+                await app.state.pages.close()
 
     app = FastAPI(lifespan=lifespan)
     app.state.pool = pool
     app.state.settings = settings
     app.include_router(visitors_router)
     app.include_router(documents_router)
+    app.include_router(pages_router)
+    app.include_router(questions_router)
 
     @app.exception_handler(HTTPException)
     async def http_error(request: Request, exc: HTTPException):

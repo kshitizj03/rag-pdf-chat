@@ -23,6 +23,20 @@ services:
       UPLOADS_PER_VISITOR: 0
       UPLOADS_PER_IP: 0
       UPLOADS_PER_DAY: 0
+      QUESTIONS_PER_VISITOR: 0
+      QUESTIONS_PER_IP: 0
+      MODEL_CALLS_PER_DAY: 0
+      FASTEMBED_CACHE_PATH: /models
+      # not DATABASE_URL: the one in a developer's .env may be the live database
+      EMBED_BACKEND: ${EMBED_BACKEND:-local}
+      CLOUDFLARE_ACCOUNT_ID: ${CLOUDFLARE_ACCOUNT_ID:-}
+      CLOUDFLARE_API_TOKEN: ${CLOUDFLARE_API_TOKEN:-}
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-}
+      LLM_EXTRA_BODY: ${LLM_EXTRA_BODY:-}
+    volumes:
+      - models:/models
     depends_on:
       db:
         condition: service_healthy
@@ -36,7 +50,6 @@ services:
     environment:
       DATABASE_URL: postgresql://postgres:postgres@db/postgres
       FASTEMBED_CACHE_PATH: /models
-      # not DATABASE_URL: the one in a developer's .env may be the live database
       EMBED_BACKEND: ${EMBED_BACKEND:-local}
       CLOUDFLARE_ACCOUNT_ID: ${CLOUDFLARE_ACCOUNT_ID:-}
       CLOUDFLARE_API_TOKEN: ${CLOUDFLARE_API_TOKEN:-}
@@ -65,8 +78,10 @@ services:
     user: root  # it writes its caches into the mounted checkout, whoever owns that
     volumes:
       - ./backend:/app
+      - models:/models
     environment:
       TEST_DATABASE_URL: postgresql://postgres:postgres@db/postgres
+      FASTEMBED_CACHE_PATH: /models
     depends_on:
       db:
         condition: service_healthy

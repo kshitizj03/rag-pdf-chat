@@ -12,6 +12,15 @@ import pytest
 from psycopg.conninfo import make_conninfo
 
 
+@pytest.fixture(autouse=True)
+def no_real_provider(request, monkeypatch):
+    """Nothing listens there. A test that needs a provider names its own, and only `live` ones
+    reach the real one."""
+    if not request.node.get_closest_marker("live"):
+        monkeypatch.setenv("CLOUDFLARE_BASE_URL", "http://127.0.0.1:9")
+        monkeypatch.setenv("LLM_BASE_URL", "")  # it would be used instead of a test's own
+
+
 @pytest.fixture
 async def database_url():
     server = os.environ["TEST_DATABASE_URL"]
@@ -100,13 +109,19 @@ def make_document(pool):
 
 @pytest.fixture
 def fake_ai():
-    """`fake_ai(delay=0, fail_after=None)` starts one in a new process, returns its base URL."""
+    """`fake_ai(delay=0, fail_after=None)` starts one in a new process, returns its base URL.
+
+    Other keywords are fake_ai's options, e.g. `chat_delay=1, cut=True`.
+    """
     processes = []
 
-    def start(delay=0, fail_after=None):
+    def start(delay=0, fail_after=None, **options):
         command = [sys.executable, "-m", "tests.fake_ai", "--delay", str(delay)]
         if fail_after is not None:
             command += ["--fail-after", str(fail_after)]
+        for name, value in options.items():
+            flag = "--" + name.replace("_", "-")
+            command += [flag] if value is True else [flag, str(value)]
         process = subprocess.Popen(
             command, cwd=Path(__file__).parent.parent, stdout=subprocess.PIPE, text=True
         )
