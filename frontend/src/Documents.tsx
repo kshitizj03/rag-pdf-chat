@@ -24,10 +24,12 @@ type Props = {
   place: HTMLElement | null;
   /** How many have been asked. The next one clears the messages in `place`. */
   questions: number;
+  /** A change asks for the list again. */
+  gone: number;
 };
 
 export function Documents(props: Props) {
-  const { documents, onDocuments, unticked, onUnticked, place, questions } = props;
+  const { documents, onDocuments, unticked, onUnticked, place, questions, gone } = props;
   const [listError, setListError] = useState("");
   const [error, setError] = useState("");
   const [pending, setPending] = useState("");
@@ -52,9 +54,10 @@ export function Documents(props: Props) {
     }
   }, [onDocuments]);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: again when a document is gone
   useEffect(() => {
     refresh();
-  }, [refresh]);
+  }, [refresh, gone]);
 
   const reading = documents?.filter(({ status }) => status === "queued" || status === "processing");
   const busy = !!reading?.length;

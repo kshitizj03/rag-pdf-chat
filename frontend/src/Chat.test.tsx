@@ -528,6 +528,23 @@ test("the only document being gone doesn't lose the question", async () => {
   expect(box().value).toBe("Capex?");
 });
 
+test("an old list after a document was gone doesn't replace a newer one", async () => {
+  await open(DOCUMENT);
+  let late = (_: api.Document[]) => {};
+  listDocuments.mockReturnValueOnce(
+    new Promise((resolve) => {
+      late = resolve;
+    }),
+  );
+  listDocuments.mockResolvedValue([DOCUMENT, { ...DOCUMENT, id: "new", filename: "new.pdf" }]);
+  for (const question of ["One?", "Two?"]) {
+    refuse(new api.ApiError(404, "No such document."));
+    await put(question);
+  }
+  await act(async () => late([DOCUMENT]));
+  screen.getByRole("checkbox", { name: "new.pdf" });
+});
+
 test("an answer that breaks off keeps its text and says why", async () => {
   await open(DOCUMENT);
   const send = script();
