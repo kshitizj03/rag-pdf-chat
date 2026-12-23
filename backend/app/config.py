@@ -29,6 +29,9 @@ class Settings(BaseSettings):
     pages_per_visitor: int = 100
     pages_per_ip: int = 120  # so that one person can't use up everyone's
     pages_per_day: int = 250
+    # how often an idle worker asks for work. Only where it shares a temporary folder with the API,
+    # which then wakes it for an upload, can this be long: the live value is 600
+    idle_poll_seconds: int = 2
     lease_seconds: int = 60
     max_attempts: int = 3
     pages_per_batch: int = 10

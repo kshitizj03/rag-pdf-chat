@@ -10,6 +10,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.requests import ClientDisconnect
 
 from app.limits import client_ip, record
+from app.queue import wake
 from app.visitors import current_visitor, visible_documents
 
 # the first megabyte of an upload stays in memory, so nobody may hold one open for long
@@ -92,32 +93,35 @@ async def upload_document(request: Request, visitor_id: int = Depends(current_vi
     async with _uploaded_file(request, settings.max_upload_mb * 1024 * 1024) as file:
         if await file.read(4) != b"%PDF":
             raise HTTPException(400, "This file is not a PDF.")
-        async with request.app.state.pool.connection() as conn, conn.transaction():
-            await record(
-                conn,
-                "upload",
-                visitor_id,
-                client_ip(request, settings),
-                settings.uploads_per_visitor,
-                settings.uploads_per_ip,
-                settings.uploads_per_day,
-                salt=settings.ip_salt,
-            )
-            # Loaded only now: a refused upload never is, and the limits lock, held until
-            # the commit, lets one accepted upload load at a time.
-            await file.seek(0)
-            content = await file.read()
-            cursor = await conn.cursor(row_factory=dict_row).execute(
-                "INSERT INTO documents (visitor_id, filename, size_bytes, delete_after)"
-                " VALUES (%s, %s, %s, now() + make_interval(hours => %s))"
-                f" RETURNING {_COLUMNS}",
-                [visitor_id, _label(file.filename), len(content), settings.upload_ttl_hours],
-            )
-            document = await cursor.fetchone()
-            await conn.execute(
-                "INSERT INTO document_files (document_id, content) VALUES (%s, %s)",
-                [document["id"], content],
-            )
+        try:
+            async with request.app.state.pool.connection() as conn, conn.transaction():
+                await record(
+                    conn,
+                    "upload",
+                    visitor_id,
+                    client_ip(request, settings),
+                    settings.uploads_per_visitor,
+                    settings.uploads_per_ip,
+                    settings.uploads_per_day,
+                    salt=settings.ip_salt,
+                )
+                # Loaded only now: a refused upload never is, and the limits lock, held until
+                # the commit, lets one accepted upload load at a time.
+                await file.seek(0)
+                content = await file.read()
+                cursor = await conn.cursor(row_factory=dict_row).execute(
+                    "INSERT INTO documents (visitor_id, filename, size_bytes, delete_after)"
+                    " VALUES (%s, %s, %s, now() + make_interval(hours => %s))"
+                    f" RETURNING {_COLUMNS}",
+                    [visitor_id, _label(file.filename), len(content), settings.upload_ttl_hours],
+                )
+                document = await cursor.fetchone()
+                await conn.execute(
+                    "INSERT INTO document_files (document_id, content) VALUES (%s, %s)",
+                    [document["id"], content],
+                )
+        finally:  # even after an error: it may have been committed all the same
+            wake()
     return document
 
 

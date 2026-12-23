@@ -5,6 +5,7 @@ import shutil
 import tempfile
 import time
 from collections.abc import Callable
+from contextlib import suppress
 from functools import partial
 from pathlib import Path
 from typing import Annotated
@@ -17,7 +18,7 @@ from pydantic import BaseModel, Field, field_validator
 from app.citations import MAX_PIECES, MAX_QUOTE, locate
 from app.limits import client_ip, record
 from app.pdf import BadPdf, PdfReader, PdfTimeout
-from app.visitors import current_visitor, visible_documents
+from app.visitors import current_visitor, leaving, visible_documents
 
 MAX_FILES = 20
 # a cached file is removed this long after it was fetched, or when its document expires if that is
@@ -41,7 +42,7 @@ class Pages:
     """The API's one PDF reader, and the files it was last asked about."""
 
     def __init__(self, timeout_seconds: float):
-        self._reader = PdfReader(timeout_seconds)  # its child starts on first use
+        self._reader = PdfReader(timeout_seconds)  # its child starts on first use or in warm()
         # one request at a time, so a file is fetched once and is not evicted before it is used
         # ponytail: requests for cached files wait too; one lock per document if that shows
         self._turn = asyncio.Lock()
@@ -55,12 +56,24 @@ class Pages:
         self._waiting: dict[int, int] = {}
         self._queues: dict[int, asyncio.Lock] = {}  # lets one of them at a time wait for _turn
         self._closed = False
+        self._warming: asyncio.Task | None = None  # kept, because asyncio holds tasks only weakly
 
     def _path(self, document_id: UUID) -> Path:
         return self._folder / f"{document_id}.pdf"
 
     def _has_failed(self, document_id: UUID) -> bool:
         return time.monotonic() < self._failed.get(document_id, (0, 0))[0]
+
+    def warm(self) -> None:
+        """Start the reader's child in the background, so that the next page doesn't wait for it."""
+        if not self._turn.locked():  # whoever has the turn starts it
+            self._warming = asyncio.create_task(self._start_reader())
+
+    async def _start_reader(self) -> None:
+        async with self._turn:
+            if not self._closed:
+                with suppress(PdfTimeout):  # the next page tries again
+                    await asyncio.to_thread(self._reader.start)
 
     async def read(
         self,
@@ -225,20 +238,13 @@ async def _read(
     if not visible:  # also when the file is still cached
         raise HTTPException(404, "No such page.")
 
-    # request.is_disconnected() is always False behind the app's http middleware, so wait for it
-    async def hang_up():
-        while (await request.receive())["type"] != "http.disconnect":
-            pass
-
-    watcher = asyncio.create_task(hang_up())
     try:
-        result = await pages.read(
-            pool, visitor_id, document_id, operation, page, watcher.done, then
-        )
+        async with leaving(request) as has_left:
+            result = await pages.read(
+                pool, visitor_id, document_id, operation, page, has_left, then
+            )
     except (BadPdf, PdfTimeout):
         raise HTTPException(503, NOT_SHOWN) from None
-    finally:
-        watcher.cancel()
     if result is None:
         raise HTTPException(404, "No such page.")
     return result

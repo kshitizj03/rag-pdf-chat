@@ -3,13 +3,16 @@
 import math
 import multiprocessing
 import signal
+import threading
 from pathlib import Path
+from typing import NoReturn
 
 # importing pymupdf takes about 5 s on the live host, so a new child gets its own, longer limit
 STARTUP_SECONDS = 60
-# Address space limit for the child: a small file must not eat a 512 MB host. Real memory runs about
-# 40 MB below it, and the largest filing we use needs 110 MB.
-MEMORY_LIMIT_BYTES = 256 * 1024 * 1024
+# Address space limit for the child: a small file must not eat a 512 MB host, where the API and the
+# worker have one each. Real memory runs about 40 MB below it, and the largest filing we use needs
+# 117 MB.
+MEMORY_LIMIT_BYTES = 192 * 1024 * 1024
 # drawn pages: sharp enough to read, and no side so long that a huge page fills the memory
 DPI = 130
 MAX_SIDE = 1600
@@ -145,11 +148,11 @@ def _serve(conn) -> None:
                 reply = False, TOO_MUCH_TEXT
             except Exception:  # includes running into the memory limit
                 reply = False, UNREADABLE
-            signal.alarm(0)
             pymupdf.TOOLS.reset_mupdf_warnings()  # kept even when not displayed
             # decoded images and fonts would stay and count against the next file's memory
             pymupdf.TOOLS.store_shrink(100)
-            conn.send(reply)
+            conn.send(reply)  # can block too: the pipe holds only a part of a page image
+            signal.alarm(0)
     except (EOFError, OSError):  # the parent is gone, or the file could not be opened
         pass
 
@@ -193,30 +196,45 @@ class PdfReader:
         self._process.join()
         self._process = None
 
-    def _start(self) -> None:
-        context = multiprocessing.get_context("spawn")
-        self._conn, child_end = context.Pipe()
-        process = context.Process(target=_serve, args=(child_end,), daemon=True)
-        process.start()
-        self._process = process
-        child_end.close()
-        self._receive(STARTUP_SECONDS)
+    def start(self) -> None:
+        """Start the child if none is running, as every call does. Raises PdfTimeout."""
+        if self._process is not None and self._process.is_alive():
+            return
+        self.close()
+        try:
+            context = multiprocessing.get_context("spawn")
+            self._conn, child_end = context.Pipe()
+            process = context.Process(target=_serve, args=(child_end,), daemon=True)
+            process.start()
+            self._process = process
+            child_end.close()
+            self._receive(STARTUP_SECONDS)
+        except BaseException as error:
+            self._give_up(error)
+
+    def _give_up(self, error: BaseException) -> NoReturn:
+        """The child may still answer, and the next call would take that for its own answer."""
+        self.close()
+        if isinstance(error, (EOFError, OSError)):
+            raise PdfTimeout from error
+        raise error
 
     def _receive(self, seconds: float):
-        if not self._conn.poll(seconds):
-            raise TimeoutError
-        return self._conn.recv()
+        # recv() waits without a limit once an answer has begun. Killing the child ends it: EOFError
+        timer = threading.Timer(seconds, self._process.kill)
+        timer.start()
+        try:
+            return self._conn.recv()
+        finally:
+            timer.cancel()
 
     def _call(self, operation: str, path: Path, *arguments):
+        self.start()
         try:
-            if self._process is None or not self._process.is_alive():
-                self.close()
-                self._start()
             self._conn.send((operation, str(path), arguments, self.timeout_seconds))
             ok, value = self._receive(self.timeout_seconds)
-        except (EOFError, OSError) as error:  # TimeoutError is an OSError
-            self.close()
-            raise PdfTimeout from error
+        except BaseException as error:
+            self._give_up(error)
         if not ok:
             if value != PASSWORD_PROTECTED:
                 # the child may still hold most of its memory limit and fail a good file with it.

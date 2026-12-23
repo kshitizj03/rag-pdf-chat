@@ -1,13 +1,16 @@
 """The documents table is the job queue. A worker holds a document under a lease token."""
 
 import logging
+import tempfile
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from pathlib import Path
 from uuid import UUID
 
 from pgvector import Vector
 from psycopg_pool import AsyncConnectionPool
 
+from app.logs import describe
 from app.passages import Passage
 
 log = logging.getLogger(__name__)
@@ -23,6 +26,26 @@ class Lease:
 
 class LeaseLost(Exception):
     """The document is gone, or this worker no longer holds it."""
+
+
+def _wake_file() -> Path:
+    return Path(tempfile.gettempdir()) / "ask-and-cite-wake"
+
+
+def wake() -> None:
+    """Call it after an upload's transaction, so that an idle worker need not ask the database."""
+    try:
+        _wake_file().touch()
+    except OSError as error:  # the upload is stored, and the slow poll will find it
+        log.warning("worker not woken: %s", describe(error))
+
+
+def woken_at() -> float:
+    """When wake() was last called, 0 for never."""
+    try:
+        return _wake_file().stat().st_mtime
+    except FileNotFoundError:
+        return 0
 
 
 async def claim(pool: AsyncConnectionPool, lease_seconds: int, max_attempts: int) -> Lease | None:
@@ -66,6 +89,16 @@ async def claim(pool: AsyncConnectionPool, lease_seconds: int, max_attempts: int
     for document_id, error in failed:
         log.warning("document %s failed: %s", document_id, error)
     return Lease(*row) if row else None
+
+
+async def has_unfinished(pool: AsyncConnectionPool) -> bool:
+    """Whether any document waits, for now or for later, or is held by any worker."""
+    async with pool.connection() as conn:
+        cursor = await conn.execute(
+            "SELECT EXISTS (SELECT 1 FROM documents WHERE status IN ('queued', 'processing')"
+            " AND (delete_after IS NULL OR delete_after > now()))"
+        )
+        return (await cursor.fetchone())[0]
 
 
 @asynccontextmanager
@@ -135,7 +168,7 @@ async def fail(pool: AsyncConnectionPool, lease: Lease, reason: str) -> None:
 
 
 async def retry_later(
-    pool: AsyncConnectionPool, lease: Lease, seconds: int, count_attempt: bool
+    pool: AsyncConnectionPool, lease: Lease, seconds: float, count_attempt: bool
 ) -> None:
     """Put the document back. Without count_attempt, the claim is not held against it."""
     async with _held(pool, lease) as conn:

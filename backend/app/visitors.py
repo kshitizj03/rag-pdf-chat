@@ -1,4 +1,6 @@
+import asyncio
 import secrets
+from contextlib import asynccontextmanager
 from hashlib import sha256
 from uuid import UUID
 
@@ -44,6 +46,22 @@ async def current_visitor(request: Request) -> int:
     if row is None:
         raise HTTPException(401, "Missing or unknown token.", {"WWW-Authenticate": "Bearer"})
     return row[0]
+
+
+@asynccontextmanager
+async def leaving(request: Request):
+    """Gives a function that tells whether the visitor has hung up. The body must have been read."""
+
+    # request.is_disconnected() is always False behind the app's http middleware, so wait for it
+    async def hang_up():
+        while (await request.receive())["type"] != "http.disconnect":
+            pass
+
+    watcher = asyncio.create_task(hang_up())
+    try:
+        yield watcher.done
+    finally:
+        watcher.cancel()
 
 
 async def visible_documents(

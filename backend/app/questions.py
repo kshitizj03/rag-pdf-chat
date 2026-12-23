@@ -34,9 +34,9 @@ from app.llm import (
 )
 from app.logs import describe
 from app.search import Hit, search
-from app.visitors import current_visitor, visible_documents
+from app.visitors import current_visitor, leaving, visible_documents
 
-REWRITE_SECONDS = 20  # nobody notices a visitor leaving before the stream starts
+REWRITE_SECONDS = 20  # it runs to its end even if the visitor leaves
 STREAM_SECONDS = 120  # the model has 90 of them, not counting the time a slow visitor takes
 LAST_EVENT_SECONDS = 10  # on top, for the `error` event to reach a visitor who still reads
 MAX_BODY_BYTES = 256 * 1024  # more than the longest valid request
@@ -95,23 +95,29 @@ async def ask(request: Request, body: Ask, visitor_id: int = Depends(current_vis
         ready = await _ready_documents(conn, visitor_id, body.document_ids)
         ip = client_ip(request, settings)
         await _count(conn, visitor_id, ip, 2 if body.history else 1, settings)
+    request.app.state.pages.warm()  # the answer's first source is opened next
 
     # no connection is held while a model works: the pool has only 5
-    rewriting = time.monotonic()
-    question = await _standalone(body, settings) if body.history else body.question
-    embedding = time.monotonic()
-    try:
-        [vector] = await embed([question], settings)
-    except ProviderUnavailable as error:
-        log.warning("question not embedded: %s", error)
-        raise HTTPException(503, UNAVAILABLE) from None
-    searching = time.monotonic()
-    async with pool.connection() as conn:
-        # asked again: one may have been deleted or have expired by now
-        visible = await visible_documents(conn, visitor_id, only=ready, ready_only=True)
-        if not visible:
-            raise HTTPException(404, "No such document.")
-        hits = await search(conn, visible, question, vector)
+    async with leaving(request) as has_left:
+        rewriting = time.monotonic()
+        question = await _standalone(body, settings) if body.history else body.question
+        if has_left():
+            raise HTTPException(499, "The visitor left.")
+        embedding = time.monotonic()
+        try:
+            [vector] = await embed([question], settings)
+        except ProviderUnavailable as error:
+            log.warning("question not embedded: %s", error)
+            raise HTTPException(503, UNAVAILABLE) from None
+        searching = time.monotonic()
+        async with pool.connection() as conn:
+            # asked again: one may have been deleted or have expired by now
+            visible = await visible_documents(conn, visitor_id, only=ready, ready_only=True)
+            if not visible:
+                raise HTTPException(404, "No such document.")
+            hits = await search(conn, visible, question, vector)
+        if has_left():
+            raise HTTPException(499, "The visitor left.")
     ms = {
         "rewrite": _ms(rewriting, embedding) if body.history else 0,
         "embed": _ms(embedding, searching),

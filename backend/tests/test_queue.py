@@ -263,3 +263,27 @@ async def test_clean_up_deletes_expired_but_not_shared(pool, visitor, make_docum
     assert {id for (id,) in await sql(pool, "SELECT id FROM documents")} == {shared, kept}
     assert await sql(pool, "SELECT id FROM visitors") == [(recent,)]
     assert await sql(pool, "SELECT ip_hash FROM usage_events WHERE kind = 'upload'") == [(b"b",)]
+
+
+@pytest.mark.parametrize(
+    ("status", "expired", "expected"),
+    [
+        ("queued", False, True),
+        ("processing", False, True),
+        ("ready", False, False),
+        ("failed", False, False),
+        ("queued", True, False),
+    ],
+)
+async def test_work_left_for_later(pool, visitor, make_document, status, expired, expected):
+    _, visitor_id = await visitor()
+    assert not await queue.has_unfinished(pool)
+    document_id = await make_document(visitor_id, status=status, expired=expired)
+    await sql(  # nothing that could be claimed now
+        pool,
+        "UPDATE documents SET run_after = now() + interval '1 hour',"
+        " lease_expires_at = now() + interval '1 hour' WHERE id = %s",
+        document_id,
+    )
+
+    assert await queue.has_unfinished(pool) == expected
