@@ -167,10 +167,10 @@ While streaming, the server holds back each marker until it is complete, then ch
 
 | Check | Result shown |
 |---|---|
-| Every piece of the quote is in that passage, word for word and in order, with at most one line of text skipped between pieces. Spacing and typographic differences are ignored, and a number must match a whole number | A numbered citation. Clicking it opens the page with each piece highlighted |
+| Every piece of the quote is in that passage, word for word and in order, with at most one line of text skipped between pieces. The amount of spacing and typographic differences are ignored, but words and numbers must be separated in the same places. A word broken at the end of a line is recognised, and a quote can't start or end inside a word, a number or a negation such as "can't" | A numbered citation. Clicking it opens the page with each piece highlighted |
 | A piece is missing | The claim is marked "quote not found" |
-| The sum uses at least two quoted numbers, and the server gets the same result. Results of earlier checked sums and the constants 1, 2, 100 and 365 are allowed too | Marked "calculated", with the sum shown |
-| A number is in none of the quotes so far, the visitor's questions or the passage headers, even after allowing for units ("$8.7 billion" for 8,709 in millions), and isn't a checked sum. A year may also come from the text of a cited passage | Marked "not in a quote", with the number |
+| The sum uses at least two quoted numbers with the same unit, and the server gets the same result, sign included. Results of earlier checked sums and the constants 1, 2, 100 and 365 are allowed too | Marked "calculated", with the sum shown, and its result if that is negative |
+| A number is in none of the quotes so far, the visitor's questions or the passage headers, even after allowing for units ("$8.7 billion" for 8,709 in millions), and isn't a checked sum. A year or a date may also come from the text of a cited passage. Where a passage states its unit ("in millions"), only that unit counts. "5 people" doesn't support $5 billion, and 22% doesn't support 22 employees | Marked "not in a quote", with the number |
 | A factual sentence has no marker | Marked "no source" |
 
 If the documents don't contain the answer, the reply says so and shows no citations.
@@ -180,9 +180,15 @@ claim: reading the wrong year's column would pass, for example. This does happen
 one answer gave the fourth quarter's margin for the whole year, with a real quote. So the benchmark measures that separately,
 and the screen says so under every answer.
 
-The page view is an image rendered on demand, with highlight boxes drawn on top. When the same words stand in several places,
-the pieces that stand closest together win, so that a figure is highlighted with the label of its own row. If the words can't be located on the
-image, the page opens with the quote shown beside it.
+These checks were tightened after a review found false quotes and sums that passed, such as
+"We are nowhere" for "We are now here" or 3 - 8 = 5. Its examples are tests now. Known gaps remain: a quoted "Note 5" still supports
+"$5 billion", for example, and a stricter rule can mark an unusual but correct sentence.
+
+The page view is an image rendered on demand, with highlight boxes drawn on top. A quote is highlighted in the passage it was checked
+against, also when the same words stand elsewhere on the page. Within the passage, the pieces that stand closest together win, so that a
+figure is highlighted with the label of its own row. If the passage's text doesn't stand exactly once on the page, for example because
+the words of a row come in another order, nothing is highlighted and the page opens with the quote shown beside it. That was so for 2 of
+1,190 passages in three reports and a paper.
 
 A "How this was found" panel shows the passages searched, their rank at each step, and the time each step took.
 
@@ -212,7 +218,7 @@ Keyboard use, focus and contrast aim to meet WCAG AA, and markings never rely on
 | `POST` | `/api/documents` | upload, returns `202` |
 | `DELETE` | `/api/documents/{id}` | own documents only |
 | `GET` | `/api/documents/{id}/pages/{n}.png` | page image, cached by the browser |
-| `POST` | `/api/documents/{id}/pages/{n}/boxes` | where the pieces of a quote are on that page |
+| `POST` | `/api/documents/{id}/pages/{n}/boxes` | where the pieces of a quote are on that page, given the passage they were checked in |
 | `POST` | `/api/questions` | question, earlier messages and picked documents in, event stream out (below) |
 | `GET` | `/api/health` | checks the database, `503` if it doesn't answer within 4 seconds |
 
@@ -222,12 +228,14 @@ The events of an answer, `trace` first and `done` or `error` last:
 |---|---|
 | `trace` | the question as it was searched, the passages found with their rank in both searches, time per step |
 | `token` | a piece of the answer's text |
-| `citation` | number, document, page, the pieces of the quote, and whether they were found |
+| `citation` | number, document, page, passage, the pieces of the quote, and whether they were found |
 | `sum` | a checked calculation |
 | `sentence` | the sentence just sent is complete: whether it lacks a source, and which of its numbers do |
 | `done` or `error` | whether the question was declined, with times, or a plain message with a request ID |
 
-The model has 90 seconds for an answer, and the whole stream 120. After that it ends with an `error` event.
+The model has 90 seconds for an answer, and the whole stream 120. After that it ends with an `error` event. So does an answer that the
+model's length limit cuts off: the text so far stays, and the message says that it was cut. Only finished answers are sent along to
+explain a follow-up question.
 
 ## Safety and limits
 
@@ -244,8 +252,8 @@ The model has 90 seconds for an answer, and the whole stream 120. After that it 
   connections that each sent 1 MB and stopped: memory rose from 95 to at most 179 MB, and the API answered normally again after
   2 minutes. Without the two limits the container was killed.
 - **Request sizes:** a question with its history may have 256 KB, and the pieces of a quote 8 KB.
-- **Pages are drawn one at a time**, and each visitor holds one place in the queue, so one visitor's slow file doesn't block the
-  others. A document that fails or runs over time is left alone for 30 seconds, and twice as long after each further failure, up to
+- **Pages are drawn one at a time**, and each visitor holds one place in the queue, so nobody can fill it. A slow file
+  still delays the others by up to 20 seconds. A document that fails or runs over time is left alone for 30 seconds, and twice as long after each further failure, up to
   an hour.
 - **Deletion:** an upload becomes unreachable after 24 hours, or at once when the visitor removes it. An expired file is
   erased by a cleanup job. A visitor not seen for 30 days is forgotten.
@@ -312,10 +320,10 @@ day.
 | Visitors can't see each other's documents | Test: every document and question route with a second visitor's token |
 | Limits work | Test: request number limit + 1 is refused, including when requests arrive together |
 | Many users at once | Load script with a fake 3-second model at 1, 10 and 50 users: time to first word and total time, v1 against v2. Both run in the same container size, 1 CPU and 2 GB. v2 is also measured at the live host's size, a tenth of a CPU and 512 MB. *Target: 10 simultaneous answers in under 5 seconds, where v1 took 12 seconds for 4* |
-| Quotes are checked and highlighted right | Tests on quotes, table rows, units and sums. In the first real run, 51 highlights were compared with the page by eye |
+| Quotes are checked and highlighted right | Tests on quotes, table rows, units and sums. 33 real answers were replayed after the checks were tightened. In the first real run, 51 highlights were compared with the page by eye |
 | The demo works | After each deploy and once a day: ask one question on the live site and require a checked citation |
 
-Tests run against a real Postgres, with a fake model server and no API keys. CI runs linting, tests and the build on every push.
+Tests run against a real Postgres, with a fake model server and no API keys. CI runs linting, tests and the build on every push to `main` and `v2` and on pull requests.
 
 ## Hosting
 
@@ -431,6 +439,9 @@ benchmark measures accuracy.
 | Questions they do answer | 22 of 28 right, 4 declined, 2 wrong |
 | Time | Search about 0.01 s, first words usually 0.6 to 1.0 s, 15 s in the worst case, waiting for the model |
 
+After the checks were tightened, the same questions were asked again: the same 22 were right, 60 of 61 quotes were found, all 60 were highlighted
+on the quoted words (compared by a script), and the only answer marked was the wrong 44.0.
+
 The six misses are left as they are until the benchmark, because tuning on so few questions could make others worse:
 
 - **Wrong, with a real quote:** 3M's operating margin for 2018 was given as 22.4%, which is the fourth quarter's. The year's was 22.0%.
@@ -449,7 +460,7 @@ one. The site-wide limits are checked before any model call.
 **Ruled out:** Google Cloud Run and paid Gemini (both need a card), Gemini's free tier (its terms don't allow it for apps offered to people in
 the EU, UK or Switzerland), and Hugging Face Docker Spaces (now needs a paid plan).
 
-The demo ships with 5 filings from the benchmark's list, already processed, and sample questions written for this project.
+The demo will ship with 5 filings from the benchmark's list, already processed, and sample questions written for this project.
 
 ## Order of work
 

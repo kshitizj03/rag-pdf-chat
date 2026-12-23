@@ -5,9 +5,11 @@ opens with the quoted words highlighted.
 
 ![An answer about 3M's 2018 annual report, with its sum, next to the page with the quoted row highlighted](docs/screenshot.png)
 
-It works with any PDF that has text. Annual reports are the main example, because their answers are single figures in
-hundreds of pages. This is v2, still in progress: it runs on your machine, and there is no public demo or accuracy
-benchmark yet. The plan and all measurements are in [docs/DESIGN.md](docs/DESIGN.md).
+It works with any PDF that has text, up to 300 pages and 20 MB. Scanned pages without text are not supported. Annual
+reports are the main example, because their answers are single figures in a hundred pages or more.
+
+**Status:** it runs on your machine. A public demo and an accuracy benchmark come next. The plan, the design decisions and
+the measurements so far are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## What is checked, and what isn't
 
@@ -16,13 +18,15 @@ The model must follow every claim with a short quote. The server checks each one
 | Check | If it fails, the screen says |
 |---|---|
 | The quote is in the passage, word for word | "quote not found" |
-| Every number is in a quote, in the question or in a checked sum (a file name, a heading and, for years, the cited passage count too) | "1,234: not in a quote" |
+| Every number is in a quote, in the question or in a checked sum | "1,234: not in a quote" |
 | Every factual sentence has a source | "no source" |
 
-A calculated figure shows its sum, and the server does the sum again.
+A calculated figure shows its sum, and the server does the sum again, with its units and sign. To avoid false alarms, a
+number in a file name or heading counts as known, and so does a year or date in the cited passage.
 
 **A found quote doesn't prove the claim.** In the first test on annual reports, every quote was real, but one
-answer gave the fourth quarter's margin as the whole year's. The highlighted page is there so that you can see this yourself.
+answer gave the fourth quarter's margin as the whole year's. The highlighted page lets you catch that yourself. If the app
+can't tell exactly where a quote stands on the page, it shows the page without a highlight and says so.
 
 ## Run it
 
@@ -45,8 +49,10 @@ You need Docker and one free API token. Uploading works without it, answers don'
    docker compose up --build -d
    ```
 
-The first upload also downloads the embedding model, which runs on your machine. The ten passages found for a question are
-sent to the answer model.
+The first upload also downloads the embedding model, which runs on your machine. Only the answer model is remote: it gets
+your question, the ten passages found for it and, for a follow-up, the last few messages.
+
+`docker compose down` stops everything and keeps your documents, `docker compose down -v` deletes them too.
 
 ## A worker can die halfway through
 
@@ -74,12 +80,11 @@ The page number stays where it was until the dead worker's lease runs out (up to
 ## How it is built
 
 ```
-React ──► FastAPI ─► search ─► model ─► check quotes ─► stream
-             │
-             ▼
-          Postgres (pgvector): PDFs, job state, passages, vectors
-             ▲
-          Worker: claim ─► read 10 pages ─► split ─► embed ─► save ─► next 10
+React  ->  FastAPI: search -> model -> check quotes -> stream
+              |
+           Postgres (pgvector): PDFs, job state, passages, vectors
+              |
+           Worker: claim -> read 10 pages -> split -> embed -> save -> next 10
 ```
 
 - **One Postgres** holds the vectors, the keyword index and the job queue. There is no Redis and no separate vector database.
