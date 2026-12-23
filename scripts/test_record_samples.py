@@ -145,6 +145,13 @@ class RecordSamples(unittest.TestCase):
         self.assertFalse(self.record())
         self.assertEqual([path.name for path in self.out.iterdir()], ["old-1.png"])
 
+    def test_deletes_old_pages_only_after_the_new_samples_are_written(self):
+        (self.out / "index.json").mkdir()  # so that writing it fails
+        with self.assertRaises(OSError):
+            self.record()
+        self.assertTrue((self.out / "old-1.png").exists())
+        self.assertTrue((self.out / "3M_2018_10K-39.png").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

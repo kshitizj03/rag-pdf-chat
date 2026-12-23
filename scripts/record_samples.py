@@ -120,12 +120,13 @@ def record(address: str, model: str, out: Path, questions=QUESTIONS) -> bool:
     if not clean:
         return False
     out.mkdir(parents=True, exist_ok=True)
-    for old in out.glob("*.png"):
-        old.unlink()
     for name, image in images.items():
         (out / name).write_bytes(image)
     lines = ",\n".join(json.dumps(sample, ensure_ascii=False) for sample in samples)
     (out / "index.json").write_text(f"[\n{lines}\n]\n", encoding="utf-8", newline="\n")
+    for page in out.glob("*.png"):  # last, so that a failure leaves no sample without its page
+        if page.name not in images:
+            page.unlink()
     print(f"\nWrote {len(samples)} samples and {len(images)} pages to {out}")
     return True
 
