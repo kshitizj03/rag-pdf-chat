@@ -1,3 +1,5 @@
+import type { Box } from "./api";
+
 export type Hit = {
   document_id: string;
   filename: string;
@@ -21,6 +23,8 @@ export type Citation = {
   passage: number | null;
   pieces: string[];
   found: boolean;
+  /** Of a recorded answer: its page and places, which need no server. */
+  recorded?: { image: string; boxes: Box[] };
 };
 
 type Times = { first_token: number; total: number };
@@ -98,6 +102,14 @@ export function applyEvent(answer: Answer, event: AnswerEvent): Answer {
       return answer; // from a newer server
   }
 }
+
+/** The first quote whose page can be opened with its words highlighted. */
+export const firstFound = ({ sentences }: Answer): Citation | undefined =>
+  sentences
+    .flatMap(({ parts }) => parts)
+    .find((part) => part.type === "citation" && part.found && part.document_id !== null) as
+    | Citation
+    | undefined;
 
 /** Changes the open sentence, which is always the last one, or a new one. */
 function changeLast(answer: Answer, change: (sentence: Sentence) => Sentence): Answer {

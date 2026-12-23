@@ -1,12 +1,16 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import type { Citation } from "./answer";
+import { type Citation, firstFound } from "./answer";
 import type { Document } from "./api";
 import { type Asked, Chat } from "./Chat";
 import { Documents } from "./Documents";
 import { type Opened, Source } from "./Source";
+import { ExamplePage, Start } from "./Start";
+import { playSample, type Sample } from "./samples";
+import { SERVER_NEWS, useServer } from "./server";
 
 export function App() {
   const wide = useWide();
+  const server = useServer();
   const [documents, setDocuments] = useState<Document[] | null>(null);
   const [unticked, setUnticked] = useState<ReadonlySet<string>>(new Set());
   const [asked, setAsked] = useState<Asked[]>([]);
@@ -16,10 +20,10 @@ export function App() {
   const documentsPanel = useRef<HTMLElement>(null);
   const documentsButton = useRef<HTMLButtonElement>(null);
 
-  // Until there is a document, the list is the way in. Later it is at the side or in a drawer, also
-  // when the last document is gone: the question and the answers have to stay.
+  // Until the first question or upload, which the example reports aren't. It doesn't come back when
+  // the last document is gone: the question and the answers have to stay.
   const [start, setStart] = useState(true);
-  if (start && documents?.length) setStart(false);
+  if (start && (asked.length || documents?.some(({ shared }) => !shared))) setStart(false);
   useEffect(() => {
     // the first upload has just closed the drawer around its button
     if (!start && !wide && documentsPanel.current?.contains(document.activeElement)) {
@@ -38,6 +42,12 @@ export function App() {
   /** At the end of an answer. What the reader has opened stays. */
   function openFirst(citation: Citation) {
     setOpened((opened) => (opened && !opened.unasked ? opened : { citation, unasked: true }));
+  }
+  function play(sample: Sample) {
+    const answer = playSample(sample);
+    setAsked((asked) => [...asked, { question: sample.question, answer, sample }]);
+    const first = firstFound(answer);
+    if (first) openFirst(first);
   }
   // as a dialog it would take the focus, for something the reader hasn't asked for
   if (!wide && opened?.unasked) setOpened(null);
@@ -58,80 +68,84 @@ export function App() {
         if (event.key === "Escape" && opened && wide && !event.nativeEvent.isComposing) close();
       }}
     >
-      <header
-        className={`flex items-center justify-between gap-4 px-4 py-3 [grid-area:title] wide:pt-7 ${start ? "wide:px-11" : "wide:px-6"}`}
-      >
-        <h1 className="font-serif text-[1.5625rem] leading-none">Ask and Cite</h1>
-        {!start && (
-          <button
-            type="button"
-            ref={documentsButton}
-            popoverTarget="documents-panel"
-            className="button-quiet wide:hidden"
-          >
-            Documents
-          </button>
-        )}
-      </header>
-      {start && (
-        <main className="px-4 pt-6 pb-2 [grid-area:chat] wide:px-11 wide:pt-10">
-          <h2 className="max-w-[37.5rem] font-serif text-[2.75rem] leading-[1.08] tracking-[-0.015em] wide:text-[4.125rem]">
-            Ask a PDF, then <span className="band">check the answer on its page</span>
-          </h2>
-          <p className="mt-5 max-w-[32.5rem] text-[1.0625rem] text-pretty text-muted">
-            Upload an annual report, or any PDF with text, and ask about it. Every quote in the
-            answer is looked up in the PDF, and opens the page with its words highlighted.
+      {/* one column on the start screen. Always there, so that an upload outlives that screen */}
+      <div className={start ? "start-column" : "contents"}>
+        <header
+          className={`flex items-center justify-between gap-4 px-4 py-3 [grid-area:title] wide:pt-7 ${start ? "wide:px-11" : "wide:px-6"}`}
+        >
+          <h1 className="font-serif text-[1.5625rem] leading-none">Ask and Cite</h1>
+          {!start && (
+            <button
+              type="button"
+              ref={documentsButton}
+              popoverTarget="documents-panel"
+              className="button-quiet wide:hidden"
+            >
+              Documents
+            </button>
+          )}
+        </header>
+        {start && <Start onPick={play} />}
+        <aside
+          ref={documentsPanel}
+          id="documents-panel"
+          aria-label="Documents"
+          // a closed drawer stays mounted, because it asks for the progress and takes dropped files
+          popover={start || wide ? undefined : "auto"}
+          className="documents"
+          onToggle={(event) => setDrawer(event.newState === "open")}
+          onBlur={({ currentTarget, relatedTarget }) => {
+            // Tab would go on behind the drawer. A click on its button closes it anyway.
+            if (
+              drawer &&
+              relatedTarget &&
+              relatedTarget !== documentsButton.current &&
+              !currentTarget.contains(relatedTarget)
+            ) {
+              currentTarget.hidePopover();
+            }
+          }}
+        >
+          <Documents
+            start={start}
+            server={server}
+            documents={documents}
+            onDocuments={setDocuments}
+            unticked={unticked}
+            onUnticked={setUnticked}
+            place={place}
+            questions={asked.length}
+            gone={gone}
+            onDeleted={(id) =>
+              setOpened((opened) => (opened?.citation.document_id === id ? null : opened))
+            }
+          />
+          {!start && (
+            <button
+              type="button"
+              popoverTarget="documents-panel"
+              popoverTargetAction="hide"
+              className="button-quiet mt-6 wide:hidden"
+            >
+              Back to the questions
+            </button>
+          )}
+        </aside>
+        {start && SERVER_NEWS[server] && (
+          <p className="sticky bottom-0 mt-auto border-t border-line bg-paper px-4 py-2.5 text-[0.9375rem] text-pretty wide:px-11">
+            {SERVER_NEWS[server]}
           </p>
-        </main>
-      )}
-      <aside
-        ref={documentsPanel}
-        id="documents-panel"
-        aria-label="Documents"
-        // a closed drawer stays mounted, because it asks for the progress and takes dropped files
-        popover={start || wide ? undefined : "auto"}
-        className="documents"
-        onToggle={(event) => setDrawer(event.newState === "open")}
-        onBlur={({ currentTarget, relatedTarget }) => {
-          // Tab would go on behind the drawer. A click on its button closes it anyway.
-          if (
-            drawer &&
-            relatedTarget &&
-            relatedTarget !== documentsButton.current &&
-            !currentTarget.contains(relatedTarget)
-          ) {
-            currentTarget.hidePopover();
-          }
-        }}
-      >
-        <Documents
-          documents={documents}
-          onDocuments={setDocuments}
-          unticked={unticked}
-          onUnticked={setUnticked}
-          place={place}
-          questions={asked.length}
-          gone={gone}
-          onDeleted={(id) =>
-            setOpened((opened) => (opened?.citation.document_id === id ? null : opened))
-          }
-        />
-        {!start && (
-          <button
-            type="button"
-            popoverTarget="documents-panel"
-            popoverTargetAction="hide"
-            className="button-quiet mt-6 wide:hidden"
-          >
-            Back to the questions
-          </button>
         )}
-      </aside>
+      </div>
+      <p id="server-news" aria-live="polite" className="sr-only">
+        {SERVER_NEWS[server]}
+      </p>
       {!start && (
         <main ref={chat} className="flex min-h-0 min-w-0 flex-col [grid-area:chat]">
           <div ref={setChatPlace} />
           <Chat
-            documents={documents ?? []}
+            server={server}
+            documents={documents}
             unticked={unticked}
             asked={asked}
             onAsked={setAsked}
@@ -139,10 +153,21 @@ export function App() {
             onOpen={open}
             onAnswered={openFirst}
             onGone={() => setGone((gone) => gone + 1)}
+            onSample={play}
           />
         </main>
       )}
-      <Source opened={opened} wide={wide} onOpen={open} onClose={close} onPlace={setDialogPlace} />
+      {start ? (
+        <ExamplePage />
+      ) : (
+        <Source
+          opened={opened}
+          wide={wide}
+          onOpen={open}
+          onClose={close}
+          onPlace={setDialogPlace}
+        />
+      )}
     </div>
   );
 }

@@ -8,12 +8,16 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { ApiError, type Document, deleteDocument, listDocuments, uploadDocument } from "./api";
+import type { Server } from "./server";
 
 const POLL_MS = 2000;
 const MAX_MB = Number(import.meta.env.VITE_MAX_UPLOAD_MB);
 const WAIT = "Wait until the last upload or deletion is finished.";
 
 type Props = {
+  /** The start screen, which has the upload but not the list. */
+  start: boolean;
+  server: Server;
   /** null until the first answer */
   documents: Document[] | null;
   onDocuments: Dispatch<SetStateAction<Document[] | null>>;
@@ -30,7 +34,8 @@ type Props = {
 };
 
 export function Documents(props: Props) {
-  const { documents, onDocuments, unticked, onUnticked, place, questions, gone } = props;
+  const { start, server, documents, onDocuments, unticked, onUnticked } = props;
+  const { place, questions, gone } = props;
   const [listError, setListError] = useState("");
   const [error, setError] = useState("");
   const [pending, setPending] = useState("");
@@ -57,8 +62,8 @@ export function Documents(props: Props) {
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: again when a document is gone
   useEffect(() => {
-    refresh();
-  }, [refresh, gone]);
+    if (server === "ready") refresh();
+  }, [server, refresh, gone]);
 
   const reading = documents?.filter(({ status }) => status === "queued" || status === "processing");
   const busy = !!reading?.length;
@@ -129,9 +134,17 @@ export function Documents(props: Props) {
     await refresh();
   }
 
+  // while the page is only just checking, the server is most likely awake
+  const refused =
+    server === "starting"
+      ? "You can upload a PDF as soon as the server has started."
+      : server === "away"
+        ? "Uploads aren't available right now."
+        : pending && WAIT;
+
   async function upload(files: File[]) {
     if (files.length === 0) return;
-    if (pending) return setError(WAIT);
+    if (refused) return setError(refused);
     const [file] = files;
     if (files.length > 1) return setError("Drop one PDF at a time.");
     if (file.size > MAX_MB * 1024 * 1024) {
@@ -191,6 +204,10 @@ export function Documents(props: Props) {
     onUnticked(next);
   }
 
+  // a refusal that isn't true any more
+  // biome-ignore lint/correctness/useExhaustiveDependencies: when the server has started
+  useEffect(() => setError(""), [server]);
+
   const listProblem = listError && (
     <p role={listErrorMoved ? undefined : "alert"} className="text-sm text-problem">
       {listError}{" "}
@@ -218,8 +235,10 @@ export function Documents(props: Props) {
         Documents
       </h2>
 
-      {documents === null && !listError && <p>Loading...</p>}
-      <ul className="flex flex-col gap-3">
+      {!start && documents === null && !listError && (
+        <p>{server === "away" ? "Not available right now." : "Loading..."}</p>
+      )}
+      <ul className="flex flex-col gap-3" hidden={start}>
         {documents?.map((item) => (
           <li key={item.id} className="flex items-start gap-2">
             <label className="flex min-w-0 grow items-start gap-2.5">
@@ -270,7 +289,7 @@ export function Documents(props: Props) {
           place,
         )}
 
-      <div className="flex flex-col gap-2">
+      <div className="upload">
         <input
           ref={input}
           type="file"
@@ -283,14 +302,14 @@ export function Documents(props: Props) {
         />
         <button
           type="button"
-          className={`self-start ${documents?.length ? "button-quiet" : "button"}`}
+          className={`self-start ${start || documents?.length === 0 ? "button" : "button-quiet"}`}
           aria-describedby="upload-notice"
-          aria-disabled={pending !== ""}
-          onClick={() => (pending ? setError(WAIT) : input.current?.click())}
+          aria-disabled={refused !== ""}
+          onClick={() => (refused ? setError(refused) : input.current?.click())}
         >
           Upload a PDF
         </button>
-        <p className="text-sm break-words">{pending}</p>
+        <p className="text-sm break-words empty:hidden">{pending}</p>
         {/* a closed drawer would silence it */}
         {createPortal(
           <p role="status" className="sr-only">

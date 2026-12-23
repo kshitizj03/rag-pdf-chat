@@ -1,0 +1,75 @@
+import { useState } from "react";
+import { firstFound } from "./answer";
+import { Marks } from "./Source";
+import { playSample, SAMPLES, type Sample } from "./samples";
+
+type Picking = { onPick: (sample: Sample) => void };
+
+/** What a new visitor sees, above the upload. */
+export function Start({ onPick }: Picking) {
+  return (
+    <main className="px-4 pt-6 wide:px-11 wide:pt-5">
+      <h2 className="max-w-[37.5rem] font-serif text-[2.75rem] leading-[1.08] tracking-[-0.015em] wide:text-[4.125rem]">
+        Ask a PDF, then <span className="band">check the answer on its page</span>
+      </h2>
+      <p className="mt-5 mb-6 max-w-[32.5rem] text-[1.0625rem] text-pretty text-muted">
+        Every quote in an answer is looked up in the document and opens the page with its words
+        highlighted. Try a question:
+      </p>
+      <SampleList samples={SAMPLES} onPick={onPick} />
+    </main>
+  );
+}
+
+export function SampleList({ samples, onPick }: Picking & { samples: Sample[] }) {
+  return (
+    <ul aria-label="Sample questions" className="@container border-t border-line">
+      {samples.map((sample) => (
+        <li key={sample.id} className="border-b border-line">
+          <button
+            type="button"
+            className="flex w-full cursor-pointer flex-col gap-x-6 py-2.5 text-left underline-offset-4 hover:underline @lg:flex-row @lg:items-baseline @lg:justify-between"
+            onClick={() => onPick(sample)}
+          >
+            <span className="font-medium text-pretty">{sample.question}</span>{" "}
+            <span className="shrink-0 text-[0.9375rem] text-muted">
+              {sample.documents.join(", ") || "Not in the reports"}
+            </span>
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+const EXAMPLE = firstFound(playSample(SAMPLES[0]));
+
+/** The page that the first sample's first quote opens, as an example. */
+export function ExamplePage() {
+  const [loaded, setLoaded] = useState(false);
+  if (!EXAMPLE?.recorded) return null;
+  const { page, filename, pieces, recorded } = EXAMPLE;
+  return (
+    <aside aria-label="Example of a source" className="source">
+      <div className="flex items-baseline gap-3 px-4 pt-5 wide:px-6 wide:pt-6">
+        <h2 className="shrink-0 font-medium">Page {page}</h2>
+        <p className="text-[0.9375rem] text-desk-muted [overflow-wrap:anywhere]">{filename}</p>
+      </div>
+      <p className="px-4 pt-3 pb-5 font-serif text-[1.375rem] leading-[1.2] wide:px-6 wide:text-[1.6875rem]">
+        <q>{pieces.join(" ... ")}</q>
+      </p>
+      <div className="px-4 pb-6 wide:px-6">
+        <div className="relative isolate bg-white shadow-page">
+          <img
+            src={recorded.image}
+            alt={`Page ${page} of ${filename}`}
+            // its place until it is there
+            className={`block w-full text-black/70 ${loaded ? "" : "aspect-[17/22]"}`}
+            onLoad={() => setLoaded(true)}
+          />
+          {loaded && <Marks boxes={recorded.boxes} />}
+        </div>
+      </div>
+    </aside>
+  );
+}

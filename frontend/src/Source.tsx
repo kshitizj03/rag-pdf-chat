@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { type Ref, useEffect, useRef, useState } from "react";
 import type { Citation } from "./answer";
 import { ApiError, type Box, boxes, pageImage } from "./api";
 import { describe } from "./Documents";
@@ -12,6 +12,8 @@ export type Opened = {
 
 type Page = {
   image?: string;
+  /** Changes with every recorded page, whose address can be the last one's. */
+  time?: number;
   /** The image has a size, so that highlights can be placed on it. */
   loaded?: boolean;
   /** Unknown until the server has answered, and empty if it can't tell where the words are. */
@@ -35,10 +37,15 @@ export function Source({ opened, wide, onOpen, onClose, onPlace }: Props) {
   const closeButton = useRef<HTMLButtonElement>(null);
   // fitted at first, also on a phone: a table's row is highlighted at both ends
   const [large, setLarge] = useState(false);
+  const times = useRef(0);
 
   useEffect(() => {
+    const { document_id, page, passage, pieces, found, recorded } = opened?.citation ?? {};
+    if (recorded) {
+      setPage({ image: recorded.image, highlights: recorded.boxes, time: ++times.current });
+      return;
+    }
     setPage({});
-    const { document_id, page, passage, pieces, found } = opened?.citation ?? {};
     if (!document_id || !page || !pieces) return;
     const loading = new AbortController();
     const { signal } = loading;
@@ -161,6 +168,7 @@ export function Source({ opened, wide, onOpen, onClose, onPlace }: Props) {
               {!loaded && <p className="aspect-[17/22] p-6 text-black/70">Loading the page</p>}
               {image && (
                 <img
+                  key={page.time}
                   src={image}
                   alt={`Page ${citation.page} of ${citation.filename}`}
                   className={loaded ? "block w-full" : "absolute size-px opacity-0"}
@@ -172,22 +180,10 @@ export function Source({ opened, wide, onOpen, onClose, onPlace }: Props) {
                   }
                 />
               )}
-              {loaded &&
-                highlights?.map(([x0, y0, x1, y1], i) => (
-                  <mark
-                    // a new size scrolls to the words again
-                    // biome-ignore lint/suspicious/noArrayIndexKey: the list never changes
-                    key={`${large} ${i}`}
-                    ref={i === 0 ? scrollTo : undefined}
-                    style={{
-                      left: percent(x0),
-                      top: percent(y0),
-                      width: percent(x1 - x0),
-                      height: percent(y1 - y0),
-                      animationDelay: `${i * 120}ms`,
-                    }}
-                  />
-                ))}
+              {/* a new size scrolls to the words again */}
+              {loaded && highlights && (
+                <Marks key={`${large}`} boxes={highlights} first={scrollTo} />
+              )}
             </div>
           </div>
         </section>
@@ -204,6 +200,24 @@ export function Source({ opened, wide, onOpen, onClose, onPlace }: Props) {
       {content}
     </dialog>
   );
+}
+
+/** The highlights, on a page that has its size. */
+export function Marks({ boxes, first }: { boxes: Box[]; first?: Ref<HTMLElement> }) {
+  return boxes.map(([x0, y0, x1, y1], i) => (
+    <mark
+      // biome-ignore lint/suspicious/noArrayIndexKey: the list never changes
+      key={i}
+      ref={i === 0 ? first : undefined}
+      style={{
+        left: percent(x0),
+        top: percent(y0),
+        width: percent(x1 - x0),
+        height: percent(y1 - y0),
+        animationDelay: `${i * 120}ms`,
+      }}
+    />
+  ));
 }
 
 const percent = (fraction: number) => `${+(fraction * 100).toFixed(3)}%`;

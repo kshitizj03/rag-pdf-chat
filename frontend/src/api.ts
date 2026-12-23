@@ -33,8 +33,21 @@ const API = import.meta.env.VITE_API_URL;
 const TOKEN = "visitor-token";
 /** How long a tab waits while another one creates the visitor. */
 const LOCK_WAIT_MS = 10_000;
+/** The host keeps a request while the server starts, but one that is lost must not use up the time. */
+const HEALTH_WAIT_MS = 30_000;
 /** Only set if the token could not be stored. */
 let unstored: string | undefined;
+
+/** Whether it answers and has its database. */
+export async function isAwake(signal: AbortSignal): Promise<boolean> {
+  try {
+    const limit = AbortSignal.timeout(HEALTH_WAIT_MS);
+    const init: RequestInit = { signal: AbortSignal.any([signal, limit]), cache: "no-store" };
+    return (await fetch(`${API}/api/health`, init)).ok;
+  } catch {
+    return false;
+  }
+}
 
 export async function listDocuments(): Promise<Document[]> {
   return (await request("/api/documents")).json();

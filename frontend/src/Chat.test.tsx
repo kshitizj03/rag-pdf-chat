@@ -7,6 +7,7 @@ import { resize, screenSize } from "./test-setup";
 
 vi.mock("./api", async (original) => ({
   ...(await original<typeof api>()),
+  isAwake: async () => true,
   listDocuments: vi.fn(),
   ask: vi.fn(),
   pageImage: vi.fn(),
@@ -659,7 +660,7 @@ test("without a document the screen explains itself, and there is nothing to ask
   await open();
   screen.getByRole("heading", { name: "Ask and Cite" });
   screen.getByRole("heading", { name: "Ask a PDF, then check the answer on its page" });
-  screen.getByText(/^Upload an annual report, or any PDF with text, and ask about it\./);
+  screen.getByText(/^Every quote in an answer is looked up in the document/);
   screen.getByRole("heading", { name: "Documents" });
   expect(screen.queryByRole("textbox")).toBeNull();
 });
