@@ -45,7 +45,8 @@ class Api:
             with urlopen(Request(self._address + path, data, headers), timeout=180) as response:
                 return response.read()
         except HTTPError as error:
-            sys.exit(f"{path} returned {error.code}: {error.read().decode()}")
+            detail = " ".join(error.read().decode(errors="replace").split())  # one line
+            sys.exit(f"{path} returned {error.code}: {detail[:300]}")
 
 
 def _events(stream: str) -> list[dict]:

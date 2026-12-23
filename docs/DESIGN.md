@@ -1,7 +1,7 @@
 # Ask and Cite: design
 
-Status: approved 2026-12-22. Steps 0 to 2 of the [order of work](#order-of-work) are built, the rest is a plan. Numbers
-marked *target* are not measured yet.
+Status: approved 2026-12-22. Steps 0 to 2 of the [order of work](#order-of-work) are built. Step 3, the launch, is built and was
+tried on one machine, but nothing is live yet. The rest is a plan. Numbers marked *target* are not measured yet.
 
 ## Intent
 
@@ -74,7 +74,7 @@ Browser ──► FastAPI                  (the React app is served separately, 
 ```
 
 The API and the worker are separate processes from one Docker image. Compose runs them as two services, and the worker can be scaled.
-On the live site both run in one small container.
+For the live site, `start.sh` runs both in one small container.
 
 ### Technology
 
@@ -97,7 +97,7 @@ On the live site both run in one small container.
 | `documents` | owner (`NULL` = shared demo filing), filename, size, page count, `status` (queued, processing, ready, failed), pages done, attempts, lease token, lease expiry, error, delete-after time |
 | `document_files` | the PDF bytes |
 | `passages` | document, page number, position on the page, header, text, 384-dim vector, full-text index column. Unique on (document, page, position) |
-| `usage_events` | visitor, salted IP hash, kind (new visitor, upload, question or model call), time. Used for limits, deleted after a day |
+| `usage_events` | visitor, salted IP hash, kind (new visitor, upload, question, model call or page image), time. Used for limits, deleted after a day |
 
 There is **no approximate vector index at first**. Each search is filtered to a few documents, and an exact scan
 is both fast and exact at that size. The benchmark database will show at what size this stops being true, and that
@@ -107,7 +107,7 @@ upgrade if that cap has to grow.
 ### Processing an upload
 
 1. The API checks the file (PDF signature, size, visitor's limits), stores it with `status = queued` and returns
-   at once. The size limit is a setting: 20 MB locally, 10 MB on the live site.
+   at once. The size limit is a setting: 20 MB locally, 10 MB for the live site.
 2. A worker claims one document with `FOR UPDATE SKIP LOCKED`, sets a random lease token and a 60-second lease,
    and renews the lease while it works.
 3. It reads the text, splits it and embeds it, one batch of pages at a time. Each batch is saved in one
@@ -117,11 +117,18 @@ upgrade if that cap has to grow.
 6. After 3 failed attempts the document is marked failed with a readable reason. Password-protected files, files
    over 300 pages and files with no text fail straight away, without retries. So do files with more than 1,000
    passages, or more than 300,000 characters in one batch of 10 pages ("This PDF has too much text.").
-7. If the model provider refuses or can't be reached, the document waits 15 minutes and keeps its attempts. The worker then
-   claims nothing until a one-word test call succeeds, tried every 15 minutes, because each claim downloads the whole file
-   from the database.
+7. If the model provider refuses or can't be reached, the document waits a minute and keeps its attempts. The worker then
+   claims nothing until a one-word test call succeeds, tried every minute, because each claim downloads the whole file
+   from the database. If the test call succeeds but documents are still refused, the wait doubles each time, up to 15 minutes,
+   until a batch gets through.
 
 The browser polls the document's status every 2 seconds and shows pages done.
+
+**An idle worker lets the database sleep.** It asks for work every 2 seconds until 90 seconds after it started, was woken or last
+held a document. That is longer than a lease, so after a restart it finds its own unfinished document. It also keeps asking while
+another worker still has one, and after a database error. Then it asks only every `IDLE_POLL_SECONDS`: 2 by default, 600 for the live
+site. An upload wakes it by touching a file in the temporary folder, which it looks at once a second. That only works where the API and
+the worker share that folder, so Compose keeps the 2 seconds.
 
 The live host stops the container after 15 idle minutes and gives no warning. That is just another crashed worker: when the site wakes,
 the lease has run out and the worker continues from `pages done`.
@@ -206,7 +213,15 @@ A "How this was found" panel shows the passages searched, their rank at each ste
 ```
 
 The first source of a finished answer opens by itself. Three columns need about 1100 px. Below that the source opens over the
-chat and the document list becomes a drawer. Sample questions will show on the empty chat once the demo filings are there.
+chat and the document list becomes a drawer. Yellow means words from the document that were checked. Only the headline and dark mode's
+main button use it for something else.
+
+**The start screen** comes before the first question or upload: five sample questions, a box for an own question about the example
+reports, the upload, and a real page with its highlighted quote. A sample question opens a recorded answer at once, without the API: the
+server's own events, page images and highlight boxes, saved by `scripts/record_samples.py`. It refuses to save an answer that lacks the
+expected words, has a quote that wasn't found, or is marked. A recorded answer always says "Recorded answer", and names its date and
+model under "How this was found". "Ask it live" asks the same question of the server, in the example reports.
+
 Keyboard use, focus and contrast aim to meet WCAG AA, and markings never rely on colour alone.
 
 ### API
@@ -241,12 +256,21 @@ explain a follow-up question.
 
 - **Visitors:** the server issues a random 256-bit token and stores only its hash. The browser keeps it in local storage and sends it as a
   bearer token. A cookie would not work reliably, because the site and the API are on different domains. The API only accepts browser
-  requests from the site's own address, and a strict content security policy guards the stored token. Someone else's document returns `404`, the same as one that doesn't exist.
-- **Limits, checked in Postgres** (all are settings): 20 questions and 2 uploads a day per visitor, 40 questions and 4
-  uploads a day per IP, and for the whole site 100 model calls and 10 uploads a day. A follow-up question counts as two
-  model calls. An IP can also create 50 new visitors a day. That one has no site-wide limit, because a single person could use it
-  up and lock everyone out. When a site-wide limit is hit, or the model provider refuses a request, the screen says so. At launch it
-  will also offer recorded sample answers, labelled as recorded and shipped with the app.
+  requests from the site's own address, and a strict content security policy guards the stored token. Tabs opened at the same time share one
+  visitor. Other sites can't show this one in a frame. Someone else's document returns `404`, the same as one that doesn't exist.
+- **Limits, checked in Postgres** (all are settings, and Compose switches them off):
+
+  | A day | Per visitor | Per IP | Whole site |
+  |---|---|---|---|
+  | Questions | 20 | 40 | no limit of its own |
+  | Model calls (a follow-up question takes two) | | | 100 |
+  | Uploads | 2 | 4, live 3 | 10, live 5 |
+  | Page images | 100 | 120 | 250 |
+  | New visitors | | 50 | none, because a single person could use it up and lock everyone out |
+
+  IPv6 addresses count by their /48, because one client can hold a whole one. A page image is counted before it is drawn, so a refused
+  request costs no work. One that the browser has kept isn't counted, and neither are highlight boxes. When a question is refused, by a
+  limit or by the model provider, the screen says so and offers the recorded sample answers.
 - **Half-sent uploads:** the first megabyte of an upload stays in memory. So an upload has 120 seconds to arrive, and the live
   site serves fewer than 50 connections at once and answers the others with `503`. Tested in a 512 MB container with 400
   connections that each sent 1 MB and stopped: memory rose from 95 to at most 179 MB, and the API answered normally again after
@@ -256,12 +280,19 @@ explain a follow-up question.
   still delays the others by up to 20 seconds. A document that fails or runs over time is left alone for 30 seconds, and twice as long after each further failure, up to
   an hour.
 - **Deletion:** an upload becomes unreachable after 24 hours, or at once when the visitor removes it. An expired file is
-  erased by a cleanup job. A visitor not seen for 30 days is forgotten.
+  erased by a cleanup job, which runs together with the worker's polls, at most every 10 minutes. A visitor not seen for 30 days is
+  forgotten.
+- **Copies:** the API keeps up to 20 PDFs on its disk for up to 6 hours, so that the database rarely sends them again. A copy goes when its
+  document is deleted or expires, and each request checks first whether the visitor may see the document. The browser may keep page
+  images for a day.
 - **Notice next to the upload button:** use public documents only, passages are sent to Cloudflare to be processed, and when
   files are deleted. Cloudflare states that it doesn't train on or keep this content.
 - **Untrusted PDFs:** a PDF is only ever opened in a separate, reusable child process with a time limit and a memory limit, both when a worker reads it
-  and when a page is drawn. If it runs over time, the child is killed and a new one started. A file that hangs or crashes the reader can't take the API down. Text in a PDF may try to instruct
-  the model, so the model has no tools, and its output is rendered without raw HTML, images or links.
+  and when a page is drawn. If it runs over time, handing over the result included, the child is killed and a new one started. A file
+  that hangs or crashes the reader can't take the API down. The memory limit is 192 MB, and the six filings tried under 20 MB need at most
+  117. In a 512 MB container, PDFs made to fill that limit were processed and viewed at the same time, 20 times: memory reached 397 MB, and
+  nothing was killed. Text in a PDF may try to instruct the model, so the model has no tools, and its output is rendered without raw HTML,
+  images or links.
 - **Errors:** the visitor sees a plain message and a request ID. Details go only to the log.
 - **Logs:** nothing from a visitor's PDF reaches them, neither its text nor its file name. The worker logs an unexpected
   error as its type and place only, because a database error message can quote a row.
@@ -327,25 +358,37 @@ Tests run against a real Postgres, with a fake model server and no API keys. CI 
 
 ## Hosting
 
-Everything is on a free plan with no payment card, and stops at its limit instead of charging. Limits were checked on 2026-12-22.
+Everything is on a free plan with no payment card, and stops at its limit instead of charging. Limits were checked on
+2026-12-22 and 2026-12-23. Nothing is deployed yet: this section describes the plan, and what was tried on one machine.
 
 | Part | Service | Free limit that matters | At the limit |
 |---|---|---|---|
-| React app, recorded answers, page images of the demo filings | Cloudflare static files | None that a demo would reach | n/a |
+| React app and recorded answers with their page images | Cloudflare static files (a Worker without a script) | No limit on requests, 25 MB a file | n/a |
 | API and worker | Render free web service (a tenth of a CPU, 512 MB) | 750 hours a month, which is more than a full month. 5 GB of outgoing data a month, and data sent to the database and to other APIs counts. Sleeps after 15 idle minutes | All free services on the account are suspended until next month |
 | Database | Neon Free, with pgvector | 1 GB stored, 5 GB of outgoing data a month, 100 compute-hours a month (400 hours at the smallest size, 0.25). Sleeps after 5 idle minutes | Full storage: new writes fail. The other two: suspended until next month |
 | Models | Cloudflare Workers AI | 10,000 "neurons" a day | Requests fail until the next day, and the demo shows recorded answers |
 
-**What uses them up.** An upload leaves Render once as a file on its way to the database, and once more as passages, vectors and
-the text sent to the model. For the largest allowed upload (10 MB, 1,000 passages) that is about 16 MB, so 10 of them every day come close to
-5 GB a month. Neon sends the file back out when the worker reads it, about 3 GB a month at the same rate. The worker asks the database for work
-every 2 seconds, so the database stays awake as long as the container does, and a container that never sleeps would use up the 400 hours in
-17 days. The asking alone also sends about 2 GB a month out of Render at that rate.
+**The free limits add up.** "Worst" means that every limit of the site is used up every day. Calculated, not measured:
+
+| Limit | Uses | Worst case |
+|---|---|---|
+| Workers AI, 10,000 neurons a day, resets at 00:00 UTC, then requests fail | 100 model calls at 48 on average (70 at most), 5 uploads at 940 at most | 9,500 on average, 11,700 if every answer had full length too. Then the site falls back to recorded answers |
+| Render, 5 GB out a month, then suspended | 5 uploads of 16 MB and 250 page images of 0.23 MB a day | 2.4 + 1.7 = 4.1 GB |
+| Neon, 5 GB out a month, then suspended | The worker reads each upload once. The API reads a PDF again after 6 hours or a restart | 1.5 GB for the worker. The API's share depends on use and isn't measured yet |
+| Neon, 400 hours a month at the smallest size | Awake while someone uses the site, and 5 minutes after. An idle worker's poll every 10 minutes wakes it too, until the container sleeps | A visitor who keeps it awake on purpose can use this up. Accepted |
+| Cloudflare static files | The site, the recorded answers and their pages | n/a |
+
+An upload leaves Render once as a file on its way to the database, and once more as passages, vectors and the text sent to the
+model: about 16 MB for the largest one allowed (10 MB, 1,000 passages).
+
+**Two decisions changed on the way.** Uploads and questions were to share one daily model budget. Lower fixed limits do the same without new
+code: 5 uploads a day instead of 10. If the allowance runs out anyway, recorded answers still work, and an upload waits and
+continues later. And page images got a daily limit, because they are the other large part of what leaves Render.
 
 **Not on Vercel, on purpose.** Vercel can pause every project on an account when one goes over its free limits, and other projects live
 on that account. The Render account holds nothing else, so the worst case is that this demo goes to sleep.
 
-**Settings on the live site**
+**Settings for the live site: the API and worker on Render**
 
 | Setting | Value |
 |---|---|
@@ -353,17 +396,47 @@ on that account. The Render account holds nothing else, so the worst case is tha
 | `DATABASE_URL` | Neon's direct connection string, not the pooled one |
 | `IP_SALT` | A random secret. With the default, the stored address hashes can be reversed |
 | `CLIENT_IP_HEADER` | `cf-connecting-ip`. Without it all visitors count as one address and share its limits |
-| `SITE_ORIGIN` | The address of the site, which is the only one the API accepts browser requests from |
+| `SITE_ORIGIN` | The address of the site, which is the only one the API accepts browser requests from. No slash at the end |
 | `MAX_UPLOAD_MB` | `10` |
+| `UPLOADS_PER_DAY`, `UPLOADS_PER_IP` | `5` and `3`. The other limits keep their defaults |
+| `IDLE_POLL_SECONDS` | `600`, so that the database can sleep |
 | `EMBED_BACKEND` | `cloudflare`, with `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` |
 
 `/api/health` must not be set as Render's health check, because it would keep the database awake. Neon's compute size must be
 fixed at 0.25, because it can otherwise grow under load and use up its hours faster.
 
+**The site** is built and uploaded by `npm run deploy` in `frontend/`. It needs three values and refuses to run if one is missing or an address
+isn't a public `https` one:
+
+| Value | |
+|---|---|
+| `VITE_API_URL` | The API's address. The page's own policy allows no connection to any other |
+| `VITE_SITE_URL` | The site's address, for the picture in link previews. `https://ask-and-cite.<subdomain>.workers.dev`, where the Cloudflare account sets the subdomain |
+| `VITE_MAX_UPLOAD_MB` | `10`, the same as the API's |
+
+`frontend/public/_headers` adds what the page's own policy can't say: no other site may show it in a frame. Files under `/assets/` have a hash in their
+name and are kept for a year. All others are checked with the server each time.
+
+**The example reports** are added from another machine, with their PDFs in `filings/` and the live `DATABASE_URL` set in the shell:
+
+```bash
+docker build -t ask-and-cite backend
+docker run --rm -v "./filings://filings:ro" -e DATABASE_URL ask-and-cite sh -c "python -m app.demo /filings/*.pdf"
+```
+
+The live worker finds them at its next poll, after 10 minutes at most, or at once when the service is started again. To replace a
+report, delete its row, add the new file and restart the API, which may still hold the old one.
+
+**The daily check.** `python scripts/smoke.py API_URL SITE_URL` waits up to 3 minutes for the API, asks one fixed question about the five reports, and requires a found
+quote, its page image and its highlight. It also checks that the API accepts the site's address and that the site sends its frame header.
+`.github/workflows/live.yml` runs it every day at 06:17 UTC and by hand, once the repository variables `API_URL` and `SITE_URL` are set. It
+uses one model call. GitHub mails the owner when it fails, and switches the schedule off after 60 days without a commit.
+
 **Waking up.** A small test app on Render took 12.6 seconds to answer after sleeping. The full app took 12 to 18 seconds from container start to its first answer
 on a development machine limited to a tenth of a CPU, so on Render expect that on top of its own start. The site itself loads at once, because it is static, and the
-recorded sample questions work straight away with highlighted pages. Meanwhile it wakes the API and says so. Live questions and uploads
-open when it is ready.
+sample questions work straight away with highlighted pages. Meanwhile it asks the API again and again, which wakes it. If there is no answer after
+2 seconds, a line says that the server is starting. Live questions and uploads open when it is ready. After 2 minutes the line says that live questions
+aren't available right now, with a "Try again" button. After that, the page asks once more whenever the visitor comes back to its tab.
 
 **Hosting check, 2026-12-22.** A throwaway app on Render's free plan (Virginia), next to a Neon database in us-east-1:
 
@@ -409,7 +482,7 @@ because the PDF child has to start. There was one round of requests at a time. M
 
 **How far the models go.** With 10 passages in the prompt, a question cost 48 neurons in the trial below, so the 100 model calls a day need
 about half of the allowance. The rest is an estimate. Preparing a 300-page upload costs about 400, and one at the limit of 1,000 passages about 940. The
-site-wide limits above are set from this and will be corrected with real measurements before launch.
+site-wide limits above are set from this and will be corrected with what the live site really uses.
 
 ### The answer model
 
@@ -460,7 +533,21 @@ one. The site-wide limits are checked before any model call.
 **Ruled out:** Google Cloud Run and paid Gemini (both need a card), Gemini's free tier (its terms don't allow it for apps offered to people in
 the EU, UK or Switzerland), and Hugging Face Docker Spaces (now needs a paid plan).
 
-The demo will ship with 5 filings from the benchmark's list, already processed, and sample questions written for this project.
+The demo will ship with 5 filings from the benchmark's list, already processed: 3M 2018, Apple 2022, Microsoft 2023, Netflix 2022 and Nike 2021.
+The sample questions were written for this project. Each was asked three times and is only used because it was right every time.
+
+**Rehearsal, 2026-12-23.** On a development machine, with the settings above, a tenth of a CPU, 512 MB and a stand-in for Workers AI, and the site from
+Cloudflare's local server (`wrangler dev`):
+
+| Checked | Result |
+|---|---|
+| The five reports, added while the worker was busy | Ready after about 4 minutes, with the same numbers of pages and passages as in the local app |
+| `smoke.py` | Passes. Right after a cold start of the container, the API answered after 18 s |
+| The API stopped | The site opens, all five samples work, and the line about the server appears after 2 s |
+| The API started again | The open page finds it by itself |
+| Another origin | The browser refuses it the API's answers, and refuses to show the site in a frame |
+| Idle worker | No database query in a minute, from 90 s after its last work. An upload was then ready within 4 s |
+
 
 ## Order of work
 
@@ -470,16 +557,16 @@ Each step ends with something that works and is merged. The live link comes thir
    streaming, Neon, and embedding, reranking and chat on Workers AI, called from Render. Done 2026-12-22.
 1. **Foundation:** tag v1, new database, upload, worker, crash tests, CI. Done 2026-12-22.
 2. **Ask and cite:** passages, merged search, checked citations, page highlights, the new screen. Done 2026-12-23.
-3. **Launch:** limits, load test, deployment, daily check. The project can be shown from here on. Before it goes live:
-   - Five demo filings, sample questions with recorded answers, and a real highlighted page on the start screen.
-   - The worker polls rarely when idle and is woken by an upload, so that the database can sleep.
-   - Uploads and questions share one daily model budget.
+3. **Launch:** limits, load test, deployment, daily check. The project can be shown from here on. Built 2026-12-23, not live:
+   - Done: five demo filings, sample questions with recorded answers, and a real highlighted page on the start screen.
+   - Done: the worker polls rarely when idle and is woken by an upload, so that the database can sleep.
+   - Changed: lower fixed limits instead of a shared daily model budget, and a limit on page images.
    - Accepted risk: a determined visitor can still keep the database awake.
+   - Left: create the services, upload the site, and compare the real use with the [free limits](#hosting) after two days.
 4. **Search benchmark:** part 1, the reranker, and final defaults.
 5. **Answer benchmark:** part 2, then a README with final numbers.
 
 ## Left to the builder
 
-Module layout, exact prompts, visual style, the fake model server, the judge model, lease and batch sizes,
-and which 5 filings to ship.
+Module layout, exact prompts, visual style, the fake model server, the judge model, and lease and batch sizes.
 Any of these can change without asking.

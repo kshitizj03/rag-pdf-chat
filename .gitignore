@@ -32,6 +32,7 @@ Thumbs.db
 # Node
 node_modules/
 dist/
+.wrangler/
 .cache/
 
 # Logs
