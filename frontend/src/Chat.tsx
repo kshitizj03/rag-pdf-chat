@@ -129,7 +129,11 @@ export function Chat(props: Props) {
           {asked.length === 0 && documents.length > 0 && (
             <p className="max-w-[32rem] pt-6 text-lg text-pretty text-soft [overflow-wrap:anywhere] wide:pt-16">
               {reading ? (
-                `${reading.filename} is being read: ${progress(reading)}.`
+                reading.status === "queued" ? (
+                  `${reading.filename} is waiting to be read.`
+                ) : (
+                  `${reading.filename} is being read${reading.page_count ? `: ${progress(reading)}` : ""}.`
+                )
               ) : (
                 <>
                   Ask about the ticked documents. A number like{" "}

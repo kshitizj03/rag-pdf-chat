@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App } from "./App";
 import type { AnswerEvent, Citation } from "./answer";
@@ -604,6 +604,14 @@ test("the progress of the first document is shown where the answers will be", as
   await open({ ...DOCUMENT, status: "processing", pages_done: 41 });
   screen.getByText("3M_2018_10K.pdf is being read: page 41 of 160.");
   screen.getByText("You can ask as soon as a document has been read.");
+});
+
+test("a document whose reading hasn't begun, or has just begun, is not at a page yet", async () => {
+  await open({ ...DOCUMENT, status: "queued", page_count: null, pages_done: 0 });
+  screen.getByText("3M_2018_10K.pdf is waiting to be read.");
+  cleanup();
+  await open({ ...DOCUMENT, status: "processing", page_count: null, pages_done: 0 });
+  screen.getByText("3M_2018_10K.pdf is being read.");
 });
 
 test("without a document the screen explains itself, and there is nothing to ask", async () => {
