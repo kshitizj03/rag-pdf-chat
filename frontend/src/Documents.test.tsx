@@ -1,7 +1,8 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App } from "./App";
 import * as api from "./api";
+import { screenSize } from "./test-setup";
 
 vi.mock("./api", async (original) => ({
   ...(await original<typeof api>()),
@@ -47,6 +48,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  screenSize.wide = true;
   vi.useRealTimers();
 });
 
@@ -116,6 +118,97 @@ test("ready documents are ticked at first, others can't be", async () => {
   expect(tick(PROCESSING.filename).checked).toBe(false);
   fireEvent.click(tick(READY.filename));
   expect(tick(READY.filename).checked).toBe(false);
+});
+
+test("announcements aren't silenced by a closed drawer", async () => {
+  screenSize.wide = false;
+  await open(READY);
+  expect(document.getElementById("documents-panel")?.contains(screen.getByRole("status"))).toBe(
+    false,
+  );
+});
+
+const chat = () => within(screen.getByRole("main"));
+const drawer = () => document.getElementById("documents-panel") as HTMLElement;
+const showDrawer = () =>
+  fireEvent(drawer(), Object.assign(new Event("toggle"), { newState: "open" }));
+
+test("with the drawer closed, the chat shows an upload, its reading and how it ends", async () => {
+  screenSize.wide = false;
+  await open(READY);
+  let finish = (_: api.Document) => {};
+  uploadDocument.mockReturnValue(
+    new Promise((resolve) => {
+      finish = resolve;
+    }),
+  );
+  await drop(pdf());
+  chat().getByText("Uploading report.pdf");
+  listDocuments.mockResolvedValue([READY, PROCESSING]);
+  await act(async () => finish(PROCESSING));
+  expect(chat().queryByText(/Uploading/)).toBeNull();
+  chat().getByText("my-report.pdf: page 41 of 120");
+  listDocuments.mockResolvedValue([READY, { ...PROCESSING, status: "failed", error: "No text." }]);
+  await wait(2000);
+  chat().getByText("my-report.pdf failed: No text.");
+  expect(chat().queryByText(/page 41/)).toBeNull();
+});
+
+test("the progress of the only document isn't shown twice", async () => {
+  screenSize.wide = false;
+  await open(PROCESSING);
+  expect(chat().getAllByText(/page 41 of 120/)).toHaveLength(1);
+});
+
+test("with the drawer closed, the chat shows what went wrong", async () => {
+  screenSize.wide = false;
+  await open(READY, PROCESSING);
+  await drop(pdf("PK"));
+  expect(chat().getByRole("alert").textContent).toBe("This file is not a PDF.");
+  await drop(pdf(`%PDF${"x".repeat(20 * 1024 * 1024)}`));
+  expect(chat().getByRole("alert").textContent).toBe("The file is larger than 20 MB.");
+  uploadDocument.mockRejectedValueOnce(new api.ApiError(429, "You have reached your daily limit."));
+  await drop(pdf());
+  expect(chat().getByRole("alert").textContent).toBe("You have reached your daily limit.");
+  expect(chat().queryByText(/Uploading/)).toBeNull();
+
+  // seen in the drawer, it doesn't come back
+  showDrawer();
+  expect(chat().queryByRole("alert")).toBeNull();
+  expect(drawer().textContent).toContain("You have reached your daily limit.");
+  act(() => drawer().hidePopover());
+  expect(chat().queryByRole("alert")).toBeNull();
+
+  listDocuments.mockRejectedValueOnce(new api.ApiError(0, "The server can't be reached."));
+  await wait(2000);
+  expect(chat().getByRole("alert").textContent).toContain("The server can't be reached.");
+  fireEvent.click(chat().getByRole("button", { name: "Try again" }));
+  await wait();
+  expect(chat().queryByRole("alert")).toBeNull();
+});
+
+test("on a wide screen the list beside the chat is enough", async () => {
+  await open(READY);
+  await drop(pdf("PK"));
+  expect(screen.getAllByRole("alert")).toHaveLength(1);
+  expect(chat().queryByRole("alert")).toBeNull();
+});
+
+test("the drawer closes when the focus leaves it, but not for its own button", async () => {
+  screenSize.wide = false;
+  await open(READY);
+  const hide = vi.spyOn(HTMLElement.prototype, "hidePopover");
+  const box = drawer().querySelector("input[type=checkbox]") as HTMLElement;
+  const leave = (relatedTarget: Element | null) => fireEvent.blur(box, { relatedTarget });
+  leave(screen.getByRole("textbox"));
+  expect(hide).not.toHaveBeenCalled(); // it is closed
+  showDrawer();
+  leave(drawer().querySelector("button")); // to another control in it
+  leave(null); // to another window, such as the file picker
+  leave(button("Documents")); // whose click closes it
+  expect(hide).not.toHaveBeenCalled();
+  leave(screen.getByRole("textbox"));
+  expect(hide).toHaveBeenCalledOnce();
 });
 
 test("a document that becomes ready is ticked, and an unticked one stays unticked", async () => {
@@ -340,7 +433,7 @@ test("a deleted document disappears at once, and the focus goes to the heading",
   await wait();
   expect(screen.queryByText(READY.filename)).toBeNull();
   expect(announced()).toBe(`Deleted ${READY.filename}`);
-  expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Filings" }));
+  expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Documents" }));
 });
 
 test("a deletion doesn't take the focus from somewhere else", async () => {

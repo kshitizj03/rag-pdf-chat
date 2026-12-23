@@ -32,6 +32,12 @@ export default defineConfig(({ command, mode }) => {
     ],
     // the only origin the API accepts by default
     server: { port: 3000, strictPort: true },
-    test: { environment: "jsdom", globals: true, restoreMocks: true, unstubGlobals: true },
+    test: {
+      environment: "jsdom",
+      setupFiles: "./src/test-setup.ts",
+      globals: true,
+      restoreMocks: true,
+      unstubGlobals: true,
+    },
   };
 });

@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
 import { ApiError, type Document, deleteDocument, listDocuments, uploadDocument } from "./api";
 
 const POLL_MS = 2000;
@@ -19,9 +20,14 @@ type Props = {
   /** Not the ticked ones, so that a document that becomes ready is ticked without a click. */
   unticked: ReadonlySet<string>;
   onUnticked: (unticked: ReadonlySet<string>) => void;
+  /** Where messages go while this list is out of sight. */
+  place: HTMLElement | null;
+  /** How many have been asked. The next one clears the messages in `place`. */
+  questions: number;
 };
 
-export function Documents({ documents, onDocuments, unticked, onUnticked }: Props) {
+export function Documents(props: Props) {
+  const { documents, onDocuments, unticked, onUnticked, place, questions } = props;
   const [listError, setListError] = useState("");
   const [error, setError] = useState("");
   const [pending, setPending] = useState("");
@@ -40,6 +46,7 @@ export function Documents({ documents, onDocuments, unticked, onUnticked }: Prop
       if (mine !== latest.current) return;
       onDocuments(list);
       setListError("");
+      setListErrorMoved(false);
     } catch (error) {
       if (mine === latest.current) setListError(describe(error));
     }
@@ -49,7 +56,8 @@ export function Documents({ documents, onDocuments, unticked, onUnticked }: Prop
     refresh();
   }, [refresh]);
 
-  const busy = documents?.some(({ status }) => status === "queued" || status === "processing");
+  const reading = documents?.filter(({ status }) => status === "queued" || status === "processing");
+  const busy = !!reading?.length;
   useEffect(() => {
     if (!busy) return;
     let timer = setTimeout(poll, POLL_MS);
@@ -84,6 +92,23 @@ export function Documents({ documents, onDocuments, unticked, onUnticked }: Prop
     }
   }, [documents]);
 
+  // An alert would be announced again in another place.
+  const [shownIn, setShownIn] = useState(place);
+  const [listErrorMoved, setListErrorMoved] = useState(false);
+  if (place !== shownIn) {
+    setShownIn(place);
+    setListErrorMoved(listError !== "");
+    if (place) setError("");
+  }
+
+  const hidden = place !== null;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a question ends the old messages too
+  useEffect(() => {
+    if (!hidden) return; // when the list closes, they have been seen in it
+    setError("");
+    setAnnouncement("");
+  }, [hidden, questions]);
+
   async function run(label: string, action: () => Promise<unknown>) {
     setPending(label);
     setAnnouncement(label);
@@ -96,6 +121,7 @@ export function Documents({ documents, onDocuments, unticked, onUnticked }: Prop
     }
     setError(problem);
     setPending("");
+    setAnnouncement((news) => (news === label ? "" : news));
     await refresh();
   }
 
@@ -157,21 +183,41 @@ export function Documents({ documents, onDocuments, unticked, onUnticked }: Prop
     onUnticked(next);
   }
 
+  const listProblem = listError && (
+    <p role={listErrorMoved ? undefined : "alert"} className="text-sm text-pencil">
+      {listError}{" "}
+      <button type="button" className="underline" onClick={refresh}>
+        Try again
+      </button>
+    </p>
+  );
+  const problem = error && (
+    <p role="alert" className="text-sm text-pencil">
+      {error}
+    </p>
+  );
+  const news = new Set([
+    pending || announcement,
+    // before the first question, the chat itself shows the progress if nothing is ready
+    ...(questions > 0 || documents?.some(({ status }) => status === "ready")
+      ? (reading ?? []).map((item) => `${item.filename}: ${progress(item)}`)
+      : []),
+  ]);
+
   return (
-    <section aria-labelledby="filings" className="flex flex-col gap-4">
-      <h2 id="filings" ref={heading} tabIndex={-1} className="font-semibold">
-        Filings
+    <section aria-labelledby="documents" className="flex flex-col gap-5">
+      <h2 id="documents" ref={heading} tabIndex={-1} className="font-display text-lg font-medium">
+        Documents
       </h2>
 
       {documents === null && !listError && <p>Loading...</p>}
-      {documents?.length === 0 && <p>No documents yet.</p>}
       <ul className="flex flex-col gap-3">
         {documents?.map((item) => (
           <li key={item.id} className="flex items-start gap-2">
             <label className="flex min-w-0 grow items-start gap-2">
               <input
                 type="checkbox"
-                className="mt-1 aria-disabled:opacity-50"
+                className="mt-1 size-4 shrink-0 accent-blotter aria-disabled:opacity-50"
                 aria-label={item.filename}
                 aria-describedby={`status-${item.id}`}
                 // not disabled, which Tab would skip together with the progress
@@ -180,8 +226,13 @@ export function Documents({ documents, onDocuments, unticked, onUnticked }: Prop
                 onChange={() => item.status === "ready" && toggle(item.id)}
               />
               <span className="min-w-0">
-                <span className="block break-words">{item.filename}</span>
-                <span id={`status-${item.id}`} className="block text-sm text-slate-600">
+                <span
+                  title={item.filename}
+                  className="line-clamp-3 leading-snug [overflow-wrap:anywhere]"
+                >
+                  {item.filename}
+                </span>
+                <span id={`status-${item.id}`} className="block text-sm text-soft">
                   {progress(item)}
                 </span>
               </span>
@@ -189,7 +240,7 @@ export function Documents({ documents, onDocuments, unticked, onUnticked }: Prop
             {!item.shared && (
               <button
                 type="button"
-                className="text-sm underline aria-disabled:opacity-50"
+                className="shrink-0 cursor-pointer text-sm text-soft underline underline-offset-2 hover:text-ink aria-disabled:cursor-default aria-disabled:no-underline"
                 aria-label={`Delete ${item.filename}`}
                 aria-disabled={pending !== ""}
                 onClick={(event) => remove(item, event.currentTarget)}
@@ -200,14 +251,16 @@ export function Documents({ documents, onDocuments, unticked, onUnticked }: Prop
           </li>
         ))}
       </ul>
-      {listError && (
-        <p role="alert" className="text-sm text-red-700">
-          {listError}{" "}
-          <button type="button" className="underline" onClick={refresh}>
-            Try again
-          </button>
-        </p>
-      )}
+      {!hidden && listProblem}
+      {place &&
+        createPortal(
+          <div className="mx-auto my-2 flex w-[calc(100%-2rem)] max-w-[42rem] flex-col gap-1 rounded-md bg-pad px-3 py-2 text-sm text-ink [overflow-wrap:anywhere] empty:hidden">
+            {[...news].map((text) => text && <p key={text}>{text}</p>)}
+            {problem}
+            {listProblem}
+          </div>,
+          place,
+        )}
 
       <div className="flex flex-col gap-2">
         <input
@@ -222,7 +275,7 @@ export function Documents({ documents, onDocuments, unticked, onUnticked }: Prop
         />
         <button
           type="button"
-          className="rounded border border-slate-400 px-3 py-2 hover:bg-slate-100 aria-disabled:opacity-50"
+          className={`self-start ${documents?.length ? "button-quiet" : "button"}`}
           aria-describedby="upload-notice"
           aria-disabled={pending !== ""}
           onClick={() => (pending ? setError(WAIT) : input.current?.click())}
@@ -230,15 +283,15 @@ export function Documents({ documents, onDocuments, unticked, onUnticked }: Prop
           Upload a PDF
         </button>
         <p className="text-sm break-words">{pending}</p>
-        <p role="status" className="sr-only">
-          {announcement}
-        </p>
-        {error && (
-          <p role="alert" className="text-sm text-red-700">
-            {error}
-          </p>
+        {/* a closed drawer would silence it */}
+        {createPortal(
+          <p role="status" className="sr-only">
+            {announcement}
+          </p>,
+          document.body,
         )}
-        <p id="upload-notice" className="text-sm text-slate-600">
+        {!hidden && problem}
+        <p id="upload-notice" className="max-w-[36rem] text-sm text-soft">
           Or drop one anywhere on this page, up to {MAX_MB} MB. Use public documents only: passages
           are sent to Cloudflare to be processed. Files are deleted after 24 hours, or at once when
           you delete them.
@@ -248,7 +301,7 @@ export function Documents({ documents, onDocuments, unticked, onUnticked }: Prop
   );
 }
 
-function progress({ status, error, page_count, pages_done }: Document): string {
+export function progress({ status, error, page_count, pages_done }: Document): string {
   switch (status) {
     case "queued":
       return "waiting to be read";
@@ -261,7 +314,8 @@ function progress({ status, error, page_count, pages_done }: Document): string {
   }
 }
 
-function describe(error: unknown): string {
+/** What the visitor reads about an error. */
+export function describe(error: unknown): string {
   if (!(error instanceof ApiError)) return "Something went wrong. Try again in a moment.";
   // the ID helps to find a fault of ours in the log, and is only noise after a refusal
   return error.status >= 500 && error.requestId

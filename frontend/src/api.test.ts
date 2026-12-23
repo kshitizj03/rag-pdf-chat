@@ -13,14 +13,20 @@ const API = "http://localhost:8000/api";
 const json = (body: unknown, status = 200) => Response.json(body, { status });
 const unauthorized = () => json({ detail: "Missing or unknown token.", request_id: "r" }, 401);
 
-let calls: { method: string; url: string; token: string | null; body: unknown }[];
+let calls: {
+  method: string;
+  url: string;
+  token: string | null;
+  body: unknown;
+  init: RequestInit;
+}[];
 
 /** Answers POST /api/visitors with t1, t2, ... and everything else with `answer`. */
 function serve(answer: (token: string | null, init: RequestInit) => Response | Promise<Response>) {
   let visitors = 0;
   vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
     const token = new Headers(init.headers).get("authorization");
-    calls.push({ method: init.method ?? "GET", url, token, body: init.body });
+    calls.push({ method: init.method ?? "GET", url, token, body: init.body, init });
     return url === `${API}/visitors` ? json({ token: `t${++visitors}` }, 201) : answer(token, init);
   });
 }
@@ -141,13 +147,18 @@ test("delete accepts the empty answer", async () => {
 test("a page image becomes an object URL", async () => {
   URL.createObjectURL = vi.fn(() => "blob:page");
   serve(() => new Response("png"));
-  expect(await pageImage("d1", 39)).toBe("blob:page");
+  const { signal } = new AbortController();
+  expect(await pageImage("d1", 39, { signal, cache: "no-cache" })).toBe("blob:page");
   expect(calls[1]).toMatchObject({ url: `${API}/documents/d1/pages/39.png`, token: "Bearer t1" });
+  expect(calls[1].init.signal).toBe(signal);
+  expect(calls[1].init.cache).toBe("no-cache");
 });
 
 test("boxes are unpacked", async () => {
   serve(() => json({ boxes: [[0, 0, 0.5, 0.1]] }));
-  expect(await boxes("d1", 39, ["Total"])).toEqual([[0, 0, 0.5, 0.1]]);
+  const { signal } = new AbortController();
+  expect(await boxes("d1", 39, ["Total"], signal)).toEqual([[0, 0, 0.5, 0.1]]);
+  expect(calls[1].init.signal).toBe(signal);
   expect(calls[1]).toMatchObject({
     method: "POST",
     url: `${API}/documents/d1/pages/39/boxes`,
