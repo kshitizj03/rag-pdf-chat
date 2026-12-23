@@ -724,3 +724,20 @@ def test_of_equally_close_places_the_first_is_taken():
     from app.citations import locate
 
     assert locate(["Net income", "310"], "Net income 310\nNet income 310") == [(0, 10), (11, 14)]
+
+
+@pytest.mark.parametrize(
+    "pieces",
+    [["2021", "Net income", "310"], ["2021", "Net", "income", "310"]],
+    ids=["three", "four"],
+)
+def test_middle_labels_come_from_the_figures_row(pieces):
+    from app.citations import locate
+
+    text = "Year 2021 2020\nNet income 1,577 1,420\nNet income 310 295"
+
+    spans = locate(pieces, text)
+
+    assert [text[a:b] for a, b in spans] == pieces
+    row = text.rindex("Net income")
+    assert all(start >= row for start, _ in spans[1:])
