@@ -122,9 +122,14 @@ def test_long_unknown_words_dont_make_a_long_passage():
     assert max(len(p.text) for p in passages) <= 5000
 
 
-def test_a_line_with_one_long_word_counts_once():
+def test_a_line_with_one_ordinary_word_counts_once():
     [passage] = split("\n".join(["Management"] * 400))
     assert passage.text.count("Management") == 400
+
+
+def test_a_very_wide_gap_is_shortened():
+    [passage] = split("1" + " " * 3000 + "2" + " " * 250 + "3")
+    assert passage.text == "1" + " " * 250 + "2" + " " * 250 + "3"
 
 
 def test_the_gaps_of_a_table_dont_make_its_passages_shorter():

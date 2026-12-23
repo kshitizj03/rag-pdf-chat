@@ -137,8 +137,9 @@ the lease has run out and the worker continues from `pages done`.
 
 A passage never crosses a page, so its page number is always right. Within a page, text is split at paragraph
 and line breaks up to about 400 tokens, counted with the embedding model's own tokenizer (its limit is 512). A
-twelfth of the characters counts instead if that is more: a long unknown word is one token, so a PDF full of them made passages of
-29,000 characters, and checking an answer about it held up all other visitors for over a second.
+twelfth of the characters, without blanks, counts instead if that is more, and a gap keeps at most 250 blanks. A long unknown word is
+one token and a blank none, so a PDF made of them gave passages of 29,000 characters and more, and checking an answer about it held up
+all other visitors for over a second.
 Text is extracted in reading order so that table rows stay on one line. Each passage also gets a short header (file name, page, nearest
 heading) that is searched and embedded with it but never quoted.
 
@@ -282,8 +283,8 @@ explain a follow-up question.
   connections that each sent 1 MB and stopped: memory rose from 95 to at most 179 MB, and the API answered normally again after
   2 minutes. Without the two limits the container was killed.
 - **Half-sent questions:** a question or quote has 20 seconds to arrive, because it is read before the token is checked. Before that limit, 49
-  requests that sent one byte and stopped kept the API at `503` for as long as they stayed open. A client that keeps coming back can still
-  take the connections. The recorded answers don't need the API.
+  requests that sent one byte and stopped kept the API at `503` for as long as they stayed open. This covers slow bodies only: a client that
+  holds connections open in other ways can still take them all. The recorded answers don't need the API.
 - **Request sizes:** a question with its history may have 256 KB, and the pieces of a quote 8 KB.
 - **Pages are drawn one at a time**, and each visitor holds one place in the queue, so nobody can fill it. A slow file
   still delays the others by up to 20 seconds. A document that fails or runs over time is left alone for 30 seconds, and twice as long after each further failure, up to

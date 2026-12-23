@@ -1,11 +1,13 @@
 import asyncio
 import hmac
+from contextlib import suppress
 from ipaddress import IPv6Address, ip_address
 from typing import Literal
 
 from fastapi import HTTPException, Request
 from fastapi.routing import APIRoute
 from psycopg import AsyncConnection
+from starlette.requests import ClientDisconnect
 
 from app.config import Settings
 
@@ -50,25 +52,15 @@ class TimedBody(APIRoute):
             return handle
 
         async def timed(request: Request):
-            end = asyncio.get_running_loop().time() + BODY_SECONDS
-            arrived = False
-
-            async def receive():
-                nonlocal arrived
-                # afterwards the only news is that the visitor has hung up, which may take long
-                if arrived:
-                    return await request.receive()
-                try:
-                    async with asyncio.timeout_at(end):
-                        message = await request.receive()
-                except TimeoutError:
-                    # closed, because the rest may still be on its way
-                    detail = "The request took too long to arrive."
-                    raise HTTPException(408, detail, {"Connection": "close"}) from None
-                arrived = not message.get("more_body")
-                return message
-
-            return await handle(Request(request.scope, receive))
+            try:
+                async with asyncio.timeout(BODY_SECONDS):
+                    with suppress(ClientDisconnect):  # FastAPI meets it again and answers it
+                        await request.body()  # the request keeps it for FastAPI
+            except TimeoutError:
+                # closed, because the rest may still be on its way
+                detail = "The request took too long to arrive."
+                raise HTTPException(408, detail, {"Connection": "close"}) from None
+            return await handle(request)
 
         return timed
 

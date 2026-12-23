@@ -190,6 +190,20 @@ async def test_a_request_that_never_ends_is_cut_off(serve, monkeypatch, path):
     assert b"The request took too long to arrive." in answer
 
 
+async def test_a_question_that_breaks_off_is_no_fault_of_the_server(serve, caplog):
+    url = httpx.URL(await serve())
+    _, writer = await asyncio.open_connection(url.host, url.port)
+    head = "POST /api/questions HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n"
+    writer.write(f"{head}Content-Length: 1000\r\n\r\n".encode() + b"{")
+    await asyncio.sleep(0.2)
+    writer.close()
+    async with asyncio.timeout(5):
+        while "POST /api/questions returned" not in caplog.text:
+            await asyncio.sleep(0.05)
+
+    assert "returned 400" in caplog.text
+
+
 async def test_only_the_arrival_of_a_question_is_timed(
     serve, visitor, fake_ai, document, monkeypatch
 ):

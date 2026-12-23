@@ -50,8 +50,10 @@ def _is_heading(line: str) -> bool:
 
 
 def split_page(text: str, page: int, filename: str, max_tokens: int = 400) -> list[Passage]:
+    # Blanks count nothing, so gaps get an end. The widest in the example reports has 240.
+    lines = [re.sub(r"(\s{250})\s+", r"\1", line.strip()) for line in text.splitlines()]
     # the tokenizer counts any unbroken word over 100 characters as one unknown token, so cut those
-    lines = [re.sub(r"\S{100}(?=\S)", r"\g<0> ", line.strip()) for line in text.splitlines()]
+    lines = [re.sub(r"\S{100}(?=\S)", r"\g<0> ", line) for line in lines]
 
     # A unit is (line number, text, tokens): a whole line, or a word of a line too long to keep.
     # The tokenizer splits on whitespace first, so joined units never count more than their sum.
