@@ -1,8 +1,10 @@
 """The documents table is the job queue. A worker holds a document under a lease token."""
 
 import logging
+import tempfile
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from pathlib import Path
 from uuid import UUID
 
 from pgvector import Vector
@@ -23,6 +25,23 @@ class Lease:
 
 class LeaseLost(Exception):
     """The document is gone, or this worker no longer holds it."""
+
+
+def _wake_file() -> Path:
+    return Path(tempfile.gettempdir()) / "ask-and-cite-wake"
+
+
+def wake() -> None:
+    """Call it once an upload is committed, so that an idle worker need not ask the database."""
+    _wake_file().touch()
+
+
+def woken_at() -> float:
+    """When wake() was last called, 0 for never."""
+    try:
+        return _wake_file().stat().st_mtime
+    except FileNotFoundError:
+        return 0
 
 
 async def claim(pool: AsyncConnectionPool, lease_seconds: int, max_attempts: int) -> Lease | None:

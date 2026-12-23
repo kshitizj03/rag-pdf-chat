@@ -1,13 +1,15 @@
 import asyncio
 import tempfile
+import time
 
 import psycopg
 import pymupdf
 import pytest
 from pdfs import make_pdf
+from psycopg.conninfo import make_conninfo
 
 from app import queue, worker
-from app.embed import ProviderUnavailable
+from app.embed import ProviderUnavailable, embed
 from app.pdf import PdfReader
 from app.queue import claim
 from tests.fake_ai import vector
@@ -17,7 +19,7 @@ from tests.fake_ai import vector
 def no_files_left(tmp_path, monkeypatch):
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     yield
-    assert list(tmp_path.iterdir()) == []
+    assert [path.name for path in tmp_path.iterdir() if path != queue._wake_file()] == []
 
 
 @pytest.fixture
@@ -36,6 +38,7 @@ def configure(settings):
             "cloudflare_account_id": "test-account",
             "cloudflare_api_token": "test-token",
             "pages_per_batch": 5,
+            "database_url": make_conninfo(settings.database_url, application_name="worker"),
         }
         return settings.model_copy(update=values | overrides)
 
@@ -57,7 +60,7 @@ def work(pool, reader):
 @pytest.fixture
 async def running(monkeypatch):
     """`running(settings)` starts the whole loop in this process."""
-    monkeypatch.setattr(worker, "IDLE_SECONDS", 0.05)
+    monkeypatch.setattr(worker, "POLL_SECONDS", 0.05)
     tasks = []
 
     def start(settings):
@@ -192,7 +195,7 @@ async def test_out_of_quota_waits_then_continues(pool, add_pdf, fake_ai, configu
 
     assert await state(pool) == ("queued", 5, 12, 0, None)
     [(wait,)] = await sql(pool, "SELECT extract(epoch FROM run_after - now())::int FROM documents")
-    assert 890 <= wait <= 900
+    assert 50 <= wait <= 60
     await sql(pool, "UPDATE documents SET run_after = now()")
     await work(configure(fake_ai()))
     assert await state(pool) == ("ready", 12, 12, 0, None)
@@ -392,3 +395,125 @@ async def test_database_errors_do_not_end_the_loop(
 
     await wait_for(pool, "SELECT 1 FROM documents WHERE status = 'queued' AND run_after > now()")
     assert caplog.text.count("OperationalError") == 3
+
+
+async def last_query(pool):
+    """When the worker's connections to this test's database last began or ended something."""
+    query = (
+        "SELECT max(state_change) FROM pg_stat_activity"
+        " WHERE datname = current_database() AND application_name = 'worker'"
+    )
+    return (await sql(pool, query))[0][0]
+
+
+async def test_an_idle_worker_leaves_the_database_alone(pool, configure, running, monkeypatch):
+    monkeypatch.setattr(worker, "BUSY_SECONDS", 1)
+    monkeypatch.setattr(worker, "CLEAN_UP_SECONDS", 0)
+    running(configure("", idle_poll_seconds=600))
+    await asyncio.sleep(0.5)
+    while_busy = await last_query(pool)
+    await asyncio.sleep(1.5)
+
+    before = await last_query(pool)
+    await asyncio.sleep(5)
+
+    assert while_busy < before
+    assert await last_query(pool) == before
+
+
+async def test_an_upload_wakes_an_idle_worker(
+    pool, add_pdf, fake_ai, configure, running, monkeypatch
+):
+    monkeypatch.setattr(worker, "BUSY_SECONDS", 0.2)
+    queue.wake()  # an earlier upload
+    running(configure(fake_ai(), idle_poll_seconds=600))
+    await asyncio.sleep(1)
+    await add_pdf(make_pdf(["one"]))
+    await asyncio.sleep(1.5)
+    assert (await state(pool))[0] == "queued"  # it really was idle
+
+    queue.wake()
+
+    async with asyncio.timeout(3):
+        await wait_for(pool, "SELECT 1 FROM documents WHERE status <> 'queued'")
+    await wait_for(pool, "SELECT 1 FROM documents WHERE status = 'ready'")
+
+
+async def test_a_retry_after_an_error_does_not_wait_for_the_slow_poll(
+    pool, add_pdf, fake_ai, configure, running, monkeypatch
+):
+    calls = []
+
+    async def fails_once(texts, settings):
+        calls.append(time.monotonic())
+        if len(calls) == 1:
+            await asyncio.sleep(2)  # so that nothing but this document keeps the worker busy
+            raise RuntimeError("no")
+        return await embed(texts, settings)
+
+    monkeypatch.setattr(worker, "embed", fails_once)
+    monkeypatch.setattr(worker, "BUSY_SECONDS", 7)
+    await add_pdf(make_pdf(["one"]))
+    running(configure(fake_ai(), idle_poll_seconds=600))
+
+    await wait_for(pool, "SELECT 1 FROM documents WHERE status = 'ready'")
+
+    assert calls[1] - calls[0] < 2 + 10
+
+
+async def test_a_lease_that_the_database_lost_is_waited_for(
+    pool, add_pdf, fake_ai, configure, running, monkeypatch
+):
+    """After an error nobody knows whether the document is still held, so it counts as held."""
+    calls = []
+
+    async def committed_but_reported_as_failed(*args):
+        lease = await claim(*args)
+        calls.append(lease)
+        if len(calls) == 1:
+            await asyncio.sleep(1.5)
+            raise psycopg.OperationalError("connection lost")
+        return lease
+
+    monkeypatch.setattr(worker, "claim", committed_but_reported_as_failed)
+    monkeypatch.setattr(worker, "BUSY_SECONDS", 1.5)
+    await add_pdf(make_pdf(["one"]))
+    running(configure(fake_ai(), idle_poll_seconds=600, lease_seconds=2))
+
+    await wait_for(pool, "SELECT 1 FROM documents WHERE status = 'ready'")
+
+
+async def test_the_provider_is_tried_again_every_minute(
+    pool, add_pdf, fake_ai, configure, running, monkeypatch
+):
+    assert worker.PROVIDER_RETRY_SECONDS == 60
+    assert worker.BUSY_SECONDS == 90 > configure("").lease_seconds
+    monkeypatch.setattr(worker, "PROVIDER_RETRY_SECONDS", 1)
+    monkeypatch.setattr(worker, "BUSY_SECONDS", 0)
+    claims, tries = [], []
+
+    async def spy_claim(*args):
+        claims.append(args)
+        return await claim(*args)
+
+    async def spy_embed(texts, settings):
+        tries.append(texts)
+        return await embed(texts, settings)
+
+    monkeypatch.setattr(worker, "claim", spy_claim)
+    monkeypatch.setattr(worker, "embed", spy_embed)
+    await add_pdf(make_pdf(["one"]))
+    settings = configure(fake_ai(fail_after=0), idle_poll_seconds=600)
+    running(settings)
+    await wait_for(pool, "SELECT 1 FROM documents WHERE status = 'queued' AND attempts = 0")
+    await wait_for(pool, "SELECT 1 FROM documents WHERE run_after > created_at")
+    before = await last_query(pool)
+
+    await asyncio.sleep(3.5)
+
+    assert len(claims) == 1
+    assert tries.count(["hello"]) == 3
+    assert await last_query(pool) == before  # each claim would download the whole file
+
+    settings.cloudflare_base_url = fake_ai()
+    await wait_for(pool, "SELECT 1 FROM documents WHERE status = 'ready'")  # by itself

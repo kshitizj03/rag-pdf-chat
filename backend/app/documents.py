@@ -10,6 +10,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.requests import ClientDisconnect
 
 from app.limits import client_ip, record
+from app.queue import wake
 from app.visitors import current_visitor, visible_documents
 
 # the first megabyte of an upload stays in memory, so nobody may hold one open for long
@@ -118,6 +119,7 @@ async def upload_document(request: Request, visitor_id: int = Depends(current_vi
                 "INSERT INTO document_files (document_id, content) VALUES (%s, %s)",
                 [document["id"], content],
             )
+        wake()
     return document
 
 

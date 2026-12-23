@@ -25,6 +25,9 @@ class Settings(BaseSettings):
     questions_per_visitor: int = 20
     questions_per_ip: int = 40
     model_calls_per_day: int = 100  # the whole site, a follow-up question takes two
+    # how often an idle worker asks for work. Only where it shares a temporary folder with the API,
+    # which then wakes it for an upload, can this be long: the live value is 600
+    idle_poll_seconds: int = 2
     lease_seconds: int = 60
     max_attempts: int = 3
     pages_per_batch: int = 10

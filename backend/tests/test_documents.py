@@ -2,6 +2,7 @@ import asyncio
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
+import psycopg
 import pytest
 from starlette.datastructures import UploadFile
 
@@ -48,6 +49,24 @@ async def test_upload_is_queued_and_listed(client, visitor, pool):
     async with pool.connection() as conn:
         cursor = await conn.execute("SELECT content FROM document_files")
         assert (await cursor.fetchone())[0] == PDF
+
+
+async def test_upload_wakes_the_worker_once_it_is_committed(
+    client, visitor, database_url, monkeypatch
+):
+    seen = []
+
+    def wake():
+        with psycopg.connect(database_url) as conn:
+            seen.append(conn.execute("SELECT count(*) FROM document_files").fetchone())
+
+    monkeypatch.setattr(documents, "wake", wake)
+    headers, _ = await visitor()
+
+    await upload(client, headers, b"no PDF")
+    assert seen == []
+    await upload(client, headers)
+    assert seen == [(1,)]
 
 
 async def test_list_has_shared_first_then_newest_and_only_what_is_visible(
