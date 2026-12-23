@@ -4,7 +4,7 @@ import type { Document } from "./api";
 import { type Asked, Chat } from "./Chat";
 import { Documents } from "./Documents";
 import { type Opened, Source } from "./Source";
-import { ExamplePage, Start, TryAgain } from "./Start";
+import { Start, TryAgain } from "./Start";
 import { playSample, type Sample } from "./samples";
 import { SERVER_NEWS, useServer } from "./server";
 
@@ -26,12 +26,32 @@ export function App() {
   // the last document is gone: the question and the answers have to stay.
   const [start, setStart] = useState(true);
   const [askNow, setAskNow] = useState(false);
+  const [chats, setChats] = useState(0); // a new one drops what the old one still waits for
   const [left, setLeft] = useState<Element | null>(null); // what had the focus on the start screen
   function leave() {
     setStart(false);
     setLeft(document.activeElement);
   }
-  if (start && (asked.length || documents?.some(({ shared }) => !shared))) leave();
+  const own = !!documents?.some(({ shared }) => !shared);
+  // Whoever has a document of their own asks about that one. The example reports can be ticked again.
+  const usable = !!documents?.some(({ shared, status }) => !shared && status !== "failed");
+  const untickedAtFirst = () =>
+    new Set(usable ? documents?.filter(({ shared }) => shared).map(({ id }) => id) : []);
+  const [hadUsable, setHadUsable] = useState(false);
+  if (documents && usable !== hadUsable) {
+    setHadUsable(usable);
+    setUnticked(untickedAtFirst());
+  }
+  if (start && (asked.length || own)) leave();
+  function startOver() {
+    setChats((chats) => chats + 1);
+    setAsked([]);
+    setOpened(null);
+    setUnticked(untickedAtFirst());
+    setAskNow(false);
+    setStart(!own);
+    setLeft(document.activeElement);
+  }
   useEffect(() => {
     if (!left || left.isConnected || document.activeElement !== document.body) return;
     const same =
@@ -44,16 +64,16 @@ export function App() {
   }, [left]);
   useEffect(() => {
     // the first upload has just closed the drawer around its button
-    if (!start && !wide && documentsPanel.current?.contains(document.activeElement)) {
+    if (!start && documentsPanel.current?.contains(document.activeElement)) {
       documentsButton.current?.focus();
     }
-  }, [start, wide]);
+  }, [start]);
 
   // Where messages about documents go while the list is out of sight.
   const [drawer, setDrawer] = useState(false);
   const [chatPlace, setChatPlace] = useState<HTMLElement | null>(null);
   const [dialogPlace, setDialogPlace] = useState<HTMLElement | null>(null);
-  const place = start || wide || drawer ? null : (dialogPlace ?? chatPlace);
+  const place = start || drawer ? null : (dialogPlace ?? chatPlace);
 
   const open = (citation: Citation) => setOpened({ citation });
 
@@ -95,18 +115,25 @@ export function App() {
       {/* one column on the start screen. Always there, so that an upload outlives that screen */}
       <div className={start ? "start-column" : "contents"}>
         <header
-          className={`flex items-center justify-between gap-4 px-4 py-3 [grid-area:title] wide:pt-7 ${start ? "wide:px-11" : "wide:px-6"}`}
+          className={`flex flex-wrap items-center gap-2 px-4 py-3 [grid-area:title] wide:pt-6 ${start ? "" : "wide:px-8.5"}`}
         >
-          <h1 className="font-serif text-[1.5625rem] leading-none">Ask and Cite</h1>
+          <h1 className="mr-auto font-serif text-[1.5625rem] leading-none whitespace-nowrap">
+            Ask and Cite
+          </h1>
           {!start && (
-            <button
-              type="button"
-              ref={documentsButton}
-              popoverTarget="documents-panel"
-              className="button-quiet wide:hidden"
-            >
-              Documents
-            </button>
+            <>
+              <button type="button" className="button-quiet" onClick={startOver}>
+                New chat
+              </button>
+              <button
+                type="button"
+                ref={documentsButton}
+                popoverTarget="documents-panel"
+                className="button-quiet"
+              >
+                Documents
+              </button>
+            </>
           )}
         </header>
         {start && (
@@ -127,7 +154,7 @@ export function App() {
           id="documents-panel"
           aria-label="Documents"
           // a closed drawer stays mounted, because it asks for the progress and takes dropped files
-          popover={start || wide ? undefined : "auto"}
+          popover={start ? undefined : "auto"}
           className="documents"
           onToggle={(event) => setDrawer(event.newState === "open")}
           onBlur={({ currentTarget, relatedTarget }) => {
@@ -161,14 +188,14 @@ export function App() {
               type="button"
               popoverTarget="documents-panel"
               popoverTargetAction="hide"
-              className="button-quiet mt-6 wide:hidden"
+              className="button-quiet absolute top-3 right-4"
             >
-              Back to the questions
+              Close
             </button>
           )}
         </aside>
         {start && SERVER_NEWS[server] && (
-          <div className="sticky bottom-0 mt-auto border-t border-line bg-paper px-4 py-2.5 text-sm text-pretty wide:pr-2 wide:pl-11">
+          <div className="sticky bottom-0 mt-auto border-t border-line bg-paper px-4 py-2.5 text-sm text-pretty">
             {SERVER_NEWS[server]} {server === "away" && <TryAgain onClick={tryAgain} />}
           </div>
         )}
@@ -180,6 +207,7 @@ export function App() {
         <main ref={chat} className="flex min-h-0 min-w-0 flex-col [grid-area:chat]">
           <div ref={setChatPlace} />
           <Chat
+            key={chats}
             server={server}
             onTryAgain={tryAgain}
             scroller={content}
@@ -194,13 +222,10 @@ export function App() {
             onOpen={open}
             onAnswered={openFirst}
             onGone={() => setGone((gone) => gone + 1)}
-            onSample={play}
           />
         </main>
       )}
-      {start ? (
-        <ExamplePage />
-      ) : (
+      {!start && (
         <Source
           opened={opened}
           wide={wide}

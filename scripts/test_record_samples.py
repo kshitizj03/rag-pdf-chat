@@ -13,7 +13,7 @@ import record_samples
 
 REPORT = {"id": "d1", "filename": "3M_2018_10K.pdf", "status": "ready", "shared": True}
 BOX = [0.1, 0.2, 0.3, 0.25]
-QUESTIONS = [("Capex?", ["3M 2018"], "4.8%"), ("Tesla?", [], "don't say")]
+QUESTIONS = [("Capex?", "4.8%"), ("Staff?", "73,300")]
 
 
 def citation(**change):
@@ -84,7 +84,7 @@ class RecordSamples(unittest.TestCase):
         self.server.documents = [REPORT, REPORT | {"id": "mine", "shared": False}]
         self.server.answers = {
             "Capex?": answer("It was 4.8%", citation(), citation(number=2, pieces=["Total"])),
-            "Tesla?": answer("The documents don't say.", declined=True),
+            "Staff?": answer("There were 73,300", citation(pieces=["73,300"])),
         }
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.server_close)
@@ -99,10 +99,10 @@ class RecordSamples(unittest.TestCase):
 
     def test_writes_the_servers_events_with_the_pages_they_cite(self):
         self.assertTrue(self.record())
-        capex, tesla = json.loads((self.out / "index.json").read_text("utf-8"))
+        capex, staff = json.loads((self.out / "index.json").read_text("utf-8"))
         self.assertEqual(
-            {key: capex[key] for key in ("id", "question", "documents", "model")},
-            {"id": "1", "question": "Capex?", "documents": ["3M 2018"], "model": "a-model"},
+            {key: capex[key] for key in ("id", "question", "model")},
+            {"id": "1", "question": "Capex?", "model": "a-model"},
         )
         self.assertRegex(capex["recorded_on"], r"^\d{4}-\d\d-\d\d$")
         recorded = {"image": "/samples/3M_2018_10K-39.png", "boxes": [BOX]}
@@ -111,7 +111,7 @@ class RecordSamples(unittest.TestCase):
             capex["events"],
             [e | {"recorded": recorded} if e["type"] == "citation" else e for e in expected],
         )
-        self.assertEqual(tesla["events"], self.server.answers["Tesla?"])
+        self.assertEqual((staff["id"], len(staff["events"])), ("2", 5))
         image = self.out / "3M_2018_10K-39.png"
         self.assertEqual(image.read_bytes(), b"png of /api/documents/d1/pages/39.png")
         self.assertFalse((self.out / "old-1.png").exists())
@@ -121,7 +121,7 @@ class RecordSamples(unittest.TestCase):
         boxes = [body for _, path, body in self.server.seen if path.endswith("/pages/39/boxes")]
         self.assertEqual(boxes[0], {"passage": 2, "pieces": ["Total", "1,577"]})
         images = [path for _, path, _ in self.server.seen if path.endswith("/39.png")]
-        self.assertEqual(len(images), 1)  # two quotes of one page
+        self.assertEqual(len(images), 1)  # three quotes of one page
 
     def test_keeps_the_old_samples_if_an_answer_is_not_clean(self):
         error = {"type": "error", "detail": "Away.", "request_id": "r"}

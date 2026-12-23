@@ -2,6 +2,7 @@ import { type Ref, useEffect, useRef, useState } from "react";
 import type { Citation } from "./answer";
 import { ApiError, type Box, boxes, pageImage } from "./api";
 import { describe } from "./Documents";
+import { nameOf } from "./samples";
 
 /** An object, because a click on the same citation opens it anew. */
 export type Opened = {
@@ -95,15 +96,13 @@ export function Source({ opened, wide, onOpen, onClose, onPlace }: Props) {
     <>
       {!wide && <div ref={onPlace} />}
       <header className="flex items-start gap-3 px-4 pt-4 wide:px-6 wide:pt-5">
-        <div className="min-w-0 grow wide:flex wide:items-baseline wide:gap-3 wide:pt-1">
-          <h2 className="shrink-0 font-medium">Page {citation.page}</h2>
-          <p
-            title={citation.filename ?? undefined}
-            className="line-clamp-2 text-[0.9375rem] text-desk-muted [overflow-wrap:anywhere]"
-          >
-            {citation.filename}
-          </p>
-        </div>
+        <h2
+          title={citation.filename ?? undefined}
+          className="line-clamp-2 min-w-0 grow pt-1 font-medium [overflow-wrap:anywhere]"
+        >
+          {/* the page first, which a long name would cut off */}
+          Page {citation.page}, {nameOf(citation.filename)}
+        </h2>
         {!error && (
           <button type="button" className="button-quiet" onClick={() => setLarge(!large)}>
             {large ? "Fit to width" : "Enlarge"}
@@ -170,7 +169,7 @@ export function Source({ opened, wide, onOpen, onClose, onPlace }: Props) {
                 <img
                   key={page.time}
                   src={image}
-                  alt={`Page ${citation.page} of ${citation.filename}`}
+                  alt={`Page ${citation.page} of ${nameOf(citation.filename)}`}
                   className={loaded ? "block w-full" : "absolute size-px opacity-0"}
                   onLoad={() => setPage((page) => ({ ...page, loaded: true }))}
                   onError={() =>
@@ -203,7 +202,7 @@ export function Source({ opened, wide, onOpen, onClose, onPlace }: Props) {
 }
 
 /** The highlights, on a page that has its size. */
-export function Marks({ boxes, first }: { boxes: Box[]; first?: Ref<HTMLElement> }) {
+function Marks({ boxes, first }: { boxes: Box[]; first?: Ref<HTMLElement> }) {
   return boxes.map(([x0, y0, x1, y1], i) => (
     <mark
       // biome-ignore lint/suspicious/noArrayIndexKey: the list never changes

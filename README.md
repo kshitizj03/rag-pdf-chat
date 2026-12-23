@@ -3,10 +3,10 @@
 Ask a question about a PDF and get an answer whose quotes are checked against the document. Click a source and the page
 opens with the quoted words highlighted.
 
-![The start screen: five sample questions and a question box, next to page 39 of 3M's 2018 annual report with the quoted words highlighted](docs/screenshot.png)
+![A question about Nike's staff, its answer with a source, and next to it page 8 of Nike's annual report with the quoted words highlighted](docs/screenshot.png)
 
-It works with any PDF that has text, up to 300 pages and 20 MB. Scanned pages are not supported. The start screen has five
-sample questions about annual reports, whose recorded answers open even while the server is away.
+It works with any PDF that has text, up to 300 pages and 20 MB. Scanned pages are not supported. Five annual reports
+are there to try it without an upload, and three sample questions have recorded answers that open even while the server is away.
 
 **Status:** it runs on your machine, the public demo is being set up. An accuracy benchmark comes next. The design and the
 measurements so far are in [docs/DESIGN.md](docs/DESIGN.md).

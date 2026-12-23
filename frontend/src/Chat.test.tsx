@@ -99,6 +99,8 @@ function refuse(error: api.ApiError) {
 
 const box = () => screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Your question" });
 const button = (name: string | RegExp) => screen.getByRole<HTMLButtonElement>("button", { name });
+/** In the closed drawer. */
+const tick = (name: string) => screen.getByRole("checkbox", { name, hidden: true });
 const answer = () => within(screen.getAllByRole("article").at(-1) as HTMLElement);
 const spoken = () => document.getElementById("spoken")?.textContent;
 const status = () => document.getElementById("answer-status")?.textContent;
@@ -148,7 +150,7 @@ test("a citation has a name, and opens its page with the words highlighted", asy
   const send = script();
   await put("Capex?");
   await send(TRACE, token("It was $1,577 million"), cite());
-  fireEvent.click(button("Source 1, 3M_2018_10K.pdf, page 39"));
+  fireEvent.click(button("Source 1, 3M annual report 2018, page 39"));
   await act(async () => {});
   expect(pageImage).toHaveBeenCalledOnce();
   expect(pageImage.mock.calls[0].slice(0, 2)).toEqual(["d1", 39]);
@@ -159,7 +161,7 @@ test("a citation has a name, and opens its page with the words highlighted", asy
     0,
     ["Purchases of property", "(1,577)"],
   ]);
-  fireEvent.load(screen.getByRole("img", { name: "Page 39 of 3M_2018_10K.pdf" }));
+  fireEvent.load(screen.getByRole("img", { name: "Page 39 of 3M annual report 2018" }));
   expect(document.querySelectorAll("mark")).toHaveLength(1);
   await send(token(" in 2018."), end(), DONE);
   answer().getByText(/in 2018\./);
@@ -361,7 +363,7 @@ test("a complete answer opens its first found source, and leaves the focus", asy
   await send(cite({ number: 3 }), token("."), end());
   expect(pageImage).not.toHaveBeenCalled();
   await send(DONE);
-  source().getByRole("heading", { name: "Page 60" });
+  source().getByRole("heading", { name: /^Page 60,/ });
   expect(button(/^Source 2,/).ariaCurrent).toBe("true");
   expect(document.activeElement).toBe(box());
   fireEvent.load(screen.getByRole("img"));
@@ -421,7 +423,7 @@ test("the source panel stays as the reader left it while the answer ran", async 
   await send(token("One"), cite(), cite({ number: 2, page: 60 }));
   fireEvent.click(button(/^Source 2,/));
   await send(end(), DONE);
-  source().getByRole("heading", { name: "Page 60" });
+  source().getByRole("heading", { name: /^Page 60,/ });
 
   send = script();
   await put("Two?");
@@ -434,7 +436,7 @@ test("the source panel stays as the reader left it while the answer ran", async 
   send = script();
   await put("Three?");
   await send(token("One"), cite({ number: 4, page: 80 }), end(), DONE);
-  source().getByRole("heading", { name: "Page 80" });
+  source().getByRole("heading", { name: /^Page 80,/ });
 });
 
 test("a source that opened by itself makes way for the next answer's", async () => {
@@ -442,12 +444,12 @@ test("a source that opened by itself makes way for the next answer's", async () 
   let send = script();
   await put("One?");
   await send(token("One"), cite(), end(), DONE);
-  source().getByRole("heading", { name: "Page 39" });
+  source().getByRole("heading", { name: /^Page 39,/ });
   source().getByRole("button", { name: "Enlarge" }).focus();
   send = script();
   await put("Two?");
   await send(token("Two"), cite({ number: 2, page: 60 }), end(), DONE);
-  source().getByRole("heading", { name: "Page 60" });
+  source().getByRole("heading", { name: /^Page 60,/ });
   expect(document.activeElement).toBe(source().getByRole("button", { name: "Enlarge" }));
 
   // nothing to show instead
@@ -460,7 +462,7 @@ test("a source that opened by itself makes way for the next answer's", async () 
     send = script();
     await put("Next?");
     await send(token("Text"), ...events);
-    source().getByRole("heading", { name: "Page 60" });
+    source().getByRole("heading", { name: /^Page 60,/ });
   }
 
   // a click on its citation makes it the reader's
@@ -468,7 +470,7 @@ test("a source that opened by itself makes way for the next answer's", async () 
   send = script();
   await put("Three?");
   await send(token("Three"), cite({ number: 3, page: 80 }), end(), DONE);
-  source().getByRole("heading", { name: "Page 60" });
+  source().getByRole("heading", { name: /^Page 60,/ });
 });
 
 test("a source that opened by itself closes on a small screen, without taking the focus", async () => {
@@ -508,7 +510,7 @@ test("trying a source again that opened by itself makes it the reader's", async 
   send = script();
   await put("Two?");
   await send(token("Two"), cite({ number: 2, page: 60 }), end(), DONE);
-  source().getByRole("heading", { name: "Page 39" });
+  source().getByRole("heading", { name: /^Page 39,/ });
 });
 
 test("a document that is gone leaves the list", async () => {
@@ -549,7 +551,7 @@ test("an old list after a document was gone doesn't replace a newer one", async 
     await put(question);
   }
   await act(async () => late([DOCUMENT]));
-  screen.getByRole("checkbox", { name: "new.pdf" });
+  tick("new.pdf");
 });
 
 test("an answer that breaks off keeps its text and says why", async () => {
@@ -579,13 +581,13 @@ test("only ticked documents that are ready are searched, and there has to be one
       status: "processing",
     },
   );
-  fireEvent.click(screen.getByRole("checkbox", { name: "two.pdf" }));
+  fireEvent.click(tick("two.pdf"));
   script();
   await put("Capex?");
   expect(ask.mock.calls[0][0].documentIds).toEqual(["d1"]);
   fireEvent.click(button("Stop"));
-  fireEvent.click(screen.getByRole("checkbox", { name: DOCUMENT.filename }));
-  screen.getByText("Tick a document to search it.");
+  fireEvent.click(tick("3M annual report 2018"));
+  screen.getByText("You can ask as soon as your document has been read.");
   await put("Again?");
   expect(ask).toHaveBeenCalledOnce();
   expect(box().value).toBe("Again?");
@@ -619,8 +621,8 @@ test("How this was found lists the passages, their ranks and the times", async (
     .map((row) => [...row.children].map((cell) => cell.textContent));
   expect(rows).toEqual([
     ["Document", "Page", "Rank by meaning", "Rank by words"],
-    ["3M_2018_10K.pdf", "39", "3", "1"],
-    ["3M_2018_10K.pdf", "60", "7", "not in top 30"],
+    ["3M annual report 2018", "39", "3", "1"],
+    ["3M annual report 2018", "60", "7", "not in top 30"],
   ]);
   found.getByText("What was 3M's capex in 2018?");
   for (const time of ["420 ms", "31 ms", "12 ms", "640 ms", "1.9 s"]) found.getByText(time);
@@ -645,7 +647,7 @@ test("under every answer it says what the check proves", async () => {
 test("the progress of the first document is shown where the answers will be", async () => {
   await open({ ...DOCUMENT, status: "processing", pages_done: 41 });
   screen.getByText("3M_2018_10K.pdf is being read: page 41 of 160.");
-  screen.getByText("You can ask as soon as a document has been read.");
+  screen.getByText("You can ask as soon as your document has been read.");
 });
 
 test("a document whose reading hasn't begun, or has just begun, is not at a page yet", async () => {
@@ -660,7 +662,7 @@ test("without a document the screen explains itself, and there is nothing to ask
   await open();
   screen.getByRole("heading", { name: "Ask and Cite" });
   screen.getByRole("heading", { name: "Ask a PDF, then check the answer on its page" });
-  screen.getByText(/^Every quote in an answer is looked up in the document/);
-  screen.getByRole("heading", { name: "Documents" });
+  screen.getByText("Upload a PDF and ask about it. Every quote in the answer opens its page.");
+  screen.getByRole("heading", { name: "Documents to search" });
   expect(screen.queryByRole("textbox")).toBeNull();
 });

@@ -202,25 +202,29 @@ A "How this was found" panel shows the passages searched, their rank at each ste
 ### The screen
 
 ```
-┌ Documents ────────┬ Chat ─────────────────────────┬ Source ──────────────┐
-│ ☑ 3M 2018 10-K    │ What was 3M's 2018 capex?     │ 3M 2018 10-K · p. 60 │
-│ ☑ Boeing 2022 10-K│                               │ ┌──────────────────┐ │
-│ ☐ my-report.pdf   │ Capex was $1,577 million. [1] │ │ ...              │ │
-│   page 41 of 120  │                               │ │ ▓Purchases of PP&E│ │
-│                   │ ▸ How this was found (0.9 s)  │ │ ...              │ │
-│ [ Upload a PDF ]  │ [ Ask a question...         ] │ └──────────────────┘ │
-└───────────────────┴───────────────────────────────┴──────────────────────┘
+┌ Ask and Cite ──── [New chat] [Documents] ┬ Page 60, 3M annual report 2018 ─┐
+│ What was 3M's 2018 capex?                │ "Purchases of PP&E ... 1,577"   │
+│                                          │ ┌─────────────────────────────┐ │
+│ Capex was $1,577 million. [1]            │ │ ...                         │ │
+│                                          │ │ ▓Purchases of PP&E    1,577▓│ │
+│ ▸ How this was found (0.9 s)             │ │ ...                         │ │
+│                                          │ │                             │ │
+│ [ Ask a question                  Ask ]  │ └─────────────────────────────┘ │
+└──────────────────────────────────────────┴─────────────────────────────────┘
 ```
 
-On a wide screen the first source of a finished answer opens by itself. Three columns need about 1100 px. Below that the source opens over the
-chat and the document list becomes a drawer. Yellow means words from the document that were checked. Only the headline and dark mode's
-main button use it for something else.
+One thing at a time: ask, read the answer, see its page. On a wide screen the first source of a finished answer opens by itself. Two
+columns need about 1100 px. Below that the source opens over the chat. Yellow means words from the document that were checked. Only the
+headline and dark mode's main button use it for something else.
 
-**The start screen** comes before the first question or upload: five sample questions, a box for an own question about the example
-reports, the upload, and a real page with its highlighted quote. A sample question opens a recorded answer at once, without the API: the
-server's own events, page images and highlight boxes, saved by `scripts/record_samples.py`. It refuses to save an answer that lacks the
-expected words, has a quote that wasn't found, or is marked. A recorded answer always says "Recorded answer", and names its date and
-model under "How this was found". "Ask it live" asks the same question of the server, in the example reports.
+**The document list** is a drawer behind the "Documents" button. It keeps a visitor's own documents apart from the example reports,
+which everybody sees. Whoever uploads a document asks about that one: the example reports are unticked then, and can be ticked again.
+
+**The start screen** comes before the first question or upload, and "New chat" leads back to it: a question box, three sample questions
+and the upload. A sample question opens a recorded answer at once, without the API: the server's own events, page images and highlight
+boxes, saved by `scripts/record_samples.py`. It refuses to save an answer that lacks the expected words, has a quote that wasn't found,
+or is marked. A recorded answer always says "Recorded answer", and names its date and model under "How this was found". "Ask it live"
+asks the same question of the server, in the example reports.
 
 Keyboard use, focus and contrast aim to meet WCAG AA, and markings never rely on colour alone.
 
@@ -270,7 +274,7 @@ explain a follow-up question.
 
   IPv6 addresses count by their /48, because one client can hold a whole one. A page image is counted before it is drawn, so a refused
   request costs no work. One that the browser has kept isn't counted, and neither are highlight boxes. When a question is refused, by a
-  limit or by the model provider, the screen says so and offers the recorded sample answers.
+  limit or by the model provider, the screen says so. The recorded sample answers still work.
 - **Half-sent uploads:** the first megabyte of an upload stays in memory. So an upload has 120 seconds to arrive, and the live
   site serves fewer than 50 connections at once and answers the others with `503`. Tested in a 512 MB container with 400
   connections that each sent 1 MB and stopped: memory rose from 95 to at most 179 MB, and the API answered normally again after
@@ -543,7 +547,7 @@ Cloudflare's local server (`wrangler dev`):
 |---|---|
 | The five reports, added while the worker was busy | Ready after about 4 minutes, with the same numbers of pages and passages as in the local app |
 | `smoke.py` | Passes. Right after a cold start of the container, the API answered after 18 s |
-| The API stopped | The site opens, all five samples work, and the line about the server appears after 2 s |
+| The API stopped | The site opens, all samples work, and the line about the server appears after 2 s |
 | The API started again | The open page finds it by itself |
 | Another origin | The browser refuses it the API's answers, and refuses to show the site in a frame |
 | Idle worker | No database query in a minute, from 90 s after its last work. An upload was then ready within 4 s |
@@ -558,7 +562,7 @@ Each step ends with something that works and is merged. The live link comes thir
 1. **Foundation:** tag v1, new database, upload, worker, crash tests, CI. Done 2026-12-22.
 2. **Ask and cite:** passages, merged search, checked citations, page highlights, the new screen. Done 2026-12-23.
 3. **Launch:** limits, deployment, daily check. The project can be shown from here on. Built 2026-12-23, not live:
-   - Done: five demo filings, sample questions with recorded answers, and a real highlighted page on the start screen.
+   - Done: five demo filings and sample questions with recorded answers and highlighted pages.
    - Done: the worker polls rarely when idle and is woken by an upload, so that the database can sleep.
    - Changed: lower fixed limits instead of a shared daily model budget, and a limit on page images.
    - Accepted risk: a determined visitor can still keep the database awake.

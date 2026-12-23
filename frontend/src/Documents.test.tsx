@@ -1,8 +1,7 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, configure, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App } from "./App";
 import * as api from "./api";
-import { screenSize } from "./test-setup";
 
 vi.mock("./api", async (original) => ({
   ...(await original<typeof api>()),
@@ -11,6 +10,8 @@ vi.mock("./api", async (original) => ({
   uploadDocument: vi.fn(),
   deleteDocument: vi.fn(),
 }));
+configure({ defaultHidden: true }); // most of it is in the closed drawer
+
 const listDocuments = vi.mocked(api.listDocuments);
 const uploadDocument = vi.mocked(api.uploadDocument);
 const deleteDocument = vi.mocked(api.deleteDocument);
@@ -49,7 +50,6 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  screenSize.wide = true;
   vi.useRealTimers();
 });
 
@@ -125,7 +125,6 @@ test("ready documents are ticked at first, others can't be", async () => {
 });
 
 test("announcements aren't silenced by a closed drawer", async () => {
-  screenSize.wide = false;
   await open(READY);
   expect(document.getElementById("documents-panel")?.contains(screen.getByRole("status"))).toBe(
     false,
@@ -138,7 +137,6 @@ const showDrawer = () =>
   fireEvent(drawer(), Object.assign(new Event("toggle"), { newState: "open" }));
 
 test("with the drawer closed, the chat shows an upload, its reading and how it ends", async () => {
-  screenSize.wide = false;
   await open(READY);
   let finish = (_: api.Document) => {};
   uploadDocument.mockReturnValue(
@@ -159,13 +157,11 @@ test("with the drawer closed, the chat shows an upload, its reading and how it e
 });
 
 test("the progress of the only document isn't shown twice", async () => {
-  screenSize.wide = false;
   await open(PROCESSING);
   expect(chat().getAllByText(/page 41 of 120/)).toHaveLength(1);
 });
 
 test("with the drawer closed, the chat shows what went wrong", async () => {
-  screenSize.wide = false;
   await open(READY, PROCESSING);
   await drop(pdf("PK"));
   expect(chat().getByRole("alert").textContent).toBe("This file is not a PDF.");
@@ -191,15 +187,7 @@ test("with the drawer closed, the chat shows what went wrong", async () => {
   expect(chat().queryByRole("alert")).toBeNull();
 });
 
-test("on a wide screen the list beside the chat is enough", async () => {
-  await open(READY);
-  await drop(pdf("PK"));
-  expect(screen.getAllByRole("alert")).toHaveLength(1);
-  expect(chat().queryByRole("alert")).toBeNull();
-});
-
 test("the drawer closes when the focus leaves it, but not for its own button", async () => {
-  screenSize.wide = false;
   await open(READY);
   const hide = vi.spyOn(HTMLElement.prototype, "hidePopover");
   const box = drawer().querySelector("input[type=checkbox]") as HTMLElement;
@@ -437,7 +425,7 @@ test("a deleted document disappears at once, and the focus goes to the heading",
   await wait();
   expect(screen.queryByText(READY.filename)).toBeNull();
   expect(announced()).toBe(`Deleted ${READY.filename}`);
-  expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Documents" }));
+  expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Documents to search" }));
 });
 
 test("a deletion doesn't take the focus from somewhere else", async () => {
@@ -466,4 +454,57 @@ test("a file name is shown as text", async () => {
   await open({ ...READY, filename: "<img src=x onerror=alert(1)>" });
   screen.getByText("<img src=x onerror=alert(1)>");
   expect(document.querySelector("img")).toBeNull();
+});
+
+const EXAMPLE: api.Document = {
+  ...READY,
+  id: "example",
+  filename: "NIKE_2021_10K.pdf",
+  shared: true,
+};
+const ticked = () =>
+  screen
+    .getAllByRole<HTMLInputElement>("checkbox")
+    .filter(({ checked }) => checked)
+    .map(({ ariaLabel }) => ariaLabel);
+
+test("the list says whose the documents are, and calls the examples by a name", async () => {
+  await open(EXAMPLE, READY);
+  const names = (list: string) =>
+    within(screen.getByRole("list", { name: list }))
+      .getAllByRole("checkbox")
+      .map(({ ariaLabel }) => ariaLabel);
+  expect(names("Your documents, which only you can see")).toEqual([READY.filename]);
+  expect(names("Example reports, for everyone to try")).toEqual(["Nike annual report 2021"]);
+});
+
+test("whoever has a document asks about that one, until it is gone or has failed", async () => {
+  await open(EXAMPLE, PROCESSING);
+  expect(ticked()).toEqual([]);
+  screen.getByText("You can ask as soon as your document has been read.");
+  listDocuments.mockResolvedValue([EXAMPLE, { ...PROCESSING, status: "ready" }]);
+  await wait(2000);
+  expect(ticked()).toEqual([PROCESSING.filename]);
+  chat().getByText(/^Ask about my-report\.pdf\./);
+
+  fireEvent.click(tick("Nike annual report 2021"));
+  expect(ticked()).toHaveLength(2);
+  fireEvent.click(tick("Nike annual report 2021"));
+  fireEvent.click(tick(PROCESSING.filename));
+  screen.getByText("Tick a document to search it.");
+
+  listDocuments.mockResolvedValue([EXAMPLE]);
+  fireEvent.click(button(`Delete ${PROCESSING.filename}`));
+  await wait();
+  expect(ticked()).toEqual(["Nike annual report 2021"]);
+});
+
+test("an upload that fails leaves the example reports to ask about", async () => {
+  await open(EXAMPLE, PROCESSING);
+  listDocuments.mockResolvedValue([
+    EXAMPLE,
+    { ...PROCESSING, status: "failed", error: "No text." },
+  ]);
+  await wait(2000);
+  expect(ticked()).toEqual(["Nike annual report 2021"]);
 });

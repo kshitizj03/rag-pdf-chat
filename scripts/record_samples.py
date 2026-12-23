@@ -17,17 +17,14 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 SAMPLES = Path(__file__).parent.parent / "frontend/public/samples"
-# the question, the reports named beside it, and what a right answer contains
+# the question, and what a right answer contains
 QUESTIONS = [
-    ("What was 3M's capital spending as a percentage of net sales in 2018?", ["3M 2018"], "4.8%"),
+    ("How many people does Nike employ?", "73,300"),
     (
         "Did Apple in 2022 or Microsoft in 2023 spend more on research and development?",
-        ["Apple 2022", "Microsoft 2023"],
         "Microsoft spent more",
     ),
-    ("How does Netflix want to deal with account sharing?", ["Netflix 2022"], "multi-household"),
-    ("How many people does Nike employ?", ["Nike 2021"], "73,300"),
-    ("What was Tesla's revenue in 2022?", [], "The documents don't say."),
+    ("What was 3M's capital spending as a percentage of net sales in 2018?", "4.8%"),
 ]
 
 
@@ -57,7 +54,7 @@ def _events(stream: str) -> list[dict]:
     return events
 
 
-def _problems(events: list[dict], documents: list[str], right: str) -> list[str]:
+def _problems(events: list[dict], right: str) -> list[str]:
     citations = [event for event in events if event["type"] == "citation"]
     sentences = [event for event in events if event["type"] == "sentence"]
     text = "".join(event["text"] for event in events if event["type"] == "token")
@@ -65,8 +62,8 @@ def _problems(events: list[dict], documents: list[str], right: str) -> list[str]
     checks = {
         "it broke off": end["type"] != "done",
         f"{right!r} is missing": right not in text,
-        "it was declined, or not": end.get("declined") != (not documents),
-        "it has no quote": documents and not citations,
+        "it was declined": end.get("declined"),
+        "it has no quote": not citations,
         "a quote was not found": not all(event["found"] for event in citations),
         "a sentence is marked": any(event["no_source"] or event["numbers"] for event in sentences),
         "a quote has no place on its page": any(
@@ -86,7 +83,7 @@ def record(address: str, model: str, out: Path, questions=QUESTIONS) -> bool:
     ]
     print(f"{len(reports)} example reports")
     samples, images, clean = [], {}, True
-    for number, (question, documents, right) in enumerate(questions, 1):
+    for number, (question, right) in enumerate(questions, 1):
         body = {"question": question, "history": [], "document_ids": reports}
         events = _events(api.call("/api/questions", body).decode())
         for event in events:
@@ -105,14 +102,13 @@ def record(address: str, model: str, out: Path, questions=QUESTIONS) -> bool:
         for event in events:
             if event["type"] == "citation":
                 print(f"   {event['filename']}, page {event['page']}: {event['pieces']}")
-        if problems := _problems(events, documents, right):
+        if problems := _problems(events, right):
             clean = False
             print("   NOT RECORDED:", ", ".join(problems))
         samples.append(
             {
                 "id": str(number),
                 "question": question,
-                "documents": documents,
                 "recorded_on": date.today().isoformat(),
                 "model": model,
                 "events": events,

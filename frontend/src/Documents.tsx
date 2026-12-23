@@ -8,6 +8,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { ApiError, type Document, deleteDocument, listDocuments, uploadDocument } from "./api";
+import { nameOf } from "./samples";
 import type { Server } from "./server";
 
 const POLL_MS = 2000;
@@ -227,61 +228,77 @@ export function Documents(props: Props) {
   );
   const news = new Set([
     pending || announcement,
-    // before the first question, the chat itself shows the progress if nothing is ready
-    ...(questions > 0 || documents?.some(({ status }) => status === "ready")
+    // before the first question, the chat itself shows the progress if there is nothing to search
+    ...(questions > 0 ||
+    documents?.some(({ id, status }) => status === "ready" && !unticked.has(id))
       ? (reading ?? []).map((item) => `${item.filename}: ${progress(item)}`)
       : []),
   ]);
 
+  const groups: [string, Document[]][] = [
+    ["Your documents, which only you can see", (documents ?? []).filter(({ shared }) => !shared)],
+    ["Example reports, for everyone to try", (documents ?? []).filter(({ shared }) => shared)],
+  ];
+  const row = (item: Document) => (
+    <li key={item.id} className="flex items-start gap-2">
+      <label className="flex min-w-0 grow items-start gap-2.5">
+        <input
+          type="checkbox"
+          className="mt-0.5 size-[1.0625rem] shrink-0 accent-ink aria-disabled:opacity-50"
+          aria-label={nameOf(item.filename)}
+          aria-describedby={`status-${item.id}`}
+          // not disabled, which Tab would skip together with the progress
+          aria-disabled={item.status !== "ready"}
+          checked={item.status === "ready" && !unticked.has(item.id)}
+          onChange={() => item.status === "ready" && toggle(item.id)}
+        />
+        <span className="min-w-0">
+          <span
+            title={item.filename}
+            className="line-clamp-3 leading-snug [overflow-wrap:anywhere]"
+          >
+            {nameOf(item.filename)}
+          </span>
+          <span id={`status-${item.id}`} className="block text-sm text-muted">
+            {progress(item)}
+          </span>
+        </span>
+      </label>
+      {!item.shared && (
+        <button
+          type="button"
+          className="shrink-0 cursor-pointer text-sm text-muted underline underline-offset-2 hover:text-ink aria-disabled:cursor-default aria-disabled:no-underline"
+          aria-label={`Delete ${item.filename}`}
+          aria-disabled={pending !== ""}
+          onClick={(event) => remove(item, event.currentTarget)}
+        >
+          Delete
+        </button>
+      )}
+    </li>
+  );
+
   return (
     <section aria-labelledby="documents" className="flex flex-col gap-5">
       <h2 id="documents" ref={heading} tabIndex={-1} className="font-medium">
-        Documents
+        Documents to search
       </h2>
 
       {!start && documents === null && !listError && (
         <p>{server === "away" ? "Not available right now." : "Loading..."}</p>
       )}
-      <ul className="flex flex-col gap-3" hidden={start}>
-        {documents?.map((item) => (
-          <li key={item.id} className="flex items-start gap-2">
-            <label className="flex min-w-0 grow items-start gap-2.5">
-              <input
-                type="checkbox"
-                className="mt-0.5 size-[1.0625rem] shrink-0 accent-ink aria-disabled:opacity-50"
-                aria-label={item.filename}
-                aria-describedby={`status-${item.id}`}
-                // not disabled, which Tab would skip together with the progress
-                aria-disabled={item.status !== "ready"}
-                checked={item.status === "ready" && !unticked.has(item.id)}
-                onChange={() => item.status === "ready" && toggle(item.id)}
-              />
-              <span className="min-w-0">
-                <span
-                  title={item.filename}
-                  className="line-clamp-3 leading-snug [overflow-wrap:anywhere]"
-                >
-                  {item.filename}
-                </span>
-                <span id={`status-${item.id}`} className="block text-sm text-muted">
-                  {progress(item)}
-                </span>
-              </span>
-            </label>
-            {!item.shared && (
-              <button
-                type="button"
-                className="shrink-0 cursor-pointer text-sm text-muted underline underline-offset-2 hover:text-ink aria-disabled:cursor-default aria-disabled:no-underline"
-                aria-label={`Delete ${item.filename}`}
-                aria-disabled={pending !== ""}
-                onClick={(event) => remove(item, event.currentTarget)}
-              >
-                Delete
-              </button>
-            )}
-          </li>
-        ))}
-      </ul>
+      {!start &&
+        groups.map(
+          ([title, items]) =>
+            items.length > 0 && (
+              <div key={title} className="flex flex-col gap-3">
+                <h3 className="text-sm text-muted">{title}</h3>
+                <ul aria-label={title} className="flex flex-col gap-3">
+                  {items.map(row)}
+                </ul>
+              </div>
+            ),
+        )}
       {!hidden && listProblem}
       {place &&
         createPortal(
@@ -306,7 +323,7 @@ export function Documents(props: Props) {
         />
         <button
           type="button"
-          className={`self-start ${start || documents?.length === 0 ? "button" : "button-quiet"}`}
+          className={`self-start ${documents?.length === 0 ? "button" : "button-quiet"}`}
           aria-describedby="upload-notice"
           aria-disabled={refused !== ""}
           onClick={() => (refused ? setError(refused) : input.current?.click())}
@@ -323,17 +340,13 @@ export function Documents(props: Props) {
         )}
         {!hidden && problem}
         <div id="upload-notice" className="max-w-[36rem] text-sm text-muted">
-          Or drop one on this page, up to {MAX_MB} MB. Use public documents only.{" "}
-          {start ? (
-            <details>
-              <summary className="w-fit cursor-pointer underline-offset-4 hover:underline">
-                What happens to my file?
-              </summary>
-              {FATE}
-            </details>
-          ) : (
-            FATE
-          )}
+          Up to {MAX_MB} MB, public documents only.
+          <details>
+            <summary className="w-fit cursor-pointer underline-offset-4 hover:underline">
+              What happens to my file?
+            </summary>
+            {FATE}
+          </details>
         </div>
       </div>
     </section>

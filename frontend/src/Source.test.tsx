@@ -180,7 +180,7 @@ test("the whole file name can be seen", async () => {
   await start();
   await click(1);
   const panel = screen.getByRole("complementary", { name: "Source" });
-  expect(within(panel).getByText("a.pdf").title).toBe("a.pdf");
+  expect(within(panel).getByRole("heading", { name: "Page 39, a.pdf" }).title).toBe("a.pdf");
 });
 
 test("the highlighted words are announced beside the chat, and a dialog doesn't repeat them", async () => {
@@ -354,10 +354,10 @@ test("closes the source when its document is deleted", async () => {
   await click(1);
   expect(image()).not.toBeNull();
   vi.mocked(api.listDocuments).mockResolvedValue([]);
-  fireEvent.click(screen.getByRole("button", { name: "Delete a.pdf" }));
+  fireEvent.click(screen.getByRole("button", { name: "Delete a.pdf", hidden: true }));
   await act(async () => {});
   expect(image()).toBeNull();
-  expect(screen.queryByRole("heading", { name: "Page 39" })).toBeNull();
+  expect(screen.queryByRole("heading", { name: /^Page 39/ })).toBeNull();
   expect(revoke).toHaveBeenCalledWith("blob:39");
 });
 
@@ -376,7 +376,7 @@ test("closes the source of a document that another tab has deleted", async () =>
   await start();
   await click(1);
   vi.mocked(api.deleteDocument).mockRejectedValueOnce(new api.ApiError(404, "No such document."));
-  fireEvent.click(screen.getByRole("button", { name: "Delete a.pdf" }));
+  fireEvent.click(screen.getByRole("button", { name: "Delete a.pdf", hidden: true }));
   await act(async () => {});
   expect(image()).toBeNull();
   screen.getByText("No such document.");

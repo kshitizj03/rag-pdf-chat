@@ -12,8 +12,8 @@ import {
 import { ApiError, ask, type Document, type Turn } from "./api";
 import { describe, progress } from "./Documents";
 import { QuestionBox } from "./QuestionBox";
-import { SampleList, TryAgain } from "./Start";
-import { canBeAsked, exampleReports, SAMPLES, type Sample } from "./samples";
+import { TryAgain } from "./Start";
+import { canBeAsked, exampleReports, nameOf, type Sample } from "./samples";
 import { SERVER_NEWS, type Server } from "./server";
 
 const HISTORY_TURNS = 3;
@@ -50,15 +50,13 @@ type Props = Citing & {
   onGone: () => void;
   /** A complete answer, unless the reader has opened or closed a source while it ran. */
   onAnswered: (firstFound: Citation) => void;
-  onSample: (sample: Sample) => void;
 };
 
 export function Chat(props: Props) {
-  const { server, unticked, asked, onAsked, onGone, onAnswered, onSample, ...rest } = props;
+  const { server, unticked, asked, onAsked, onGone, onAnswered, ...rest } = props;
   const { onTryAgain, scroller, draft, onDraft, askNow, documents: list, ...citing } = rest;
   const documents = list ?? [];
   const [error, setError] = useState("");
-  const [away, setAway] = useState(false); // a limit is reached, or the server or its model is away
   const running = useRef<AbortController>(null);
   useEffect(() => () => running.current?.abort(), []);
   const sourceChanged = useRef(false);
@@ -68,10 +66,10 @@ export function Chat(props: Props) {
   }, [citing.opened]);
 
   const searched = documents.filter(({ id, status }) => status === "ready" && !unticked.has(id));
-  // on a phone the list with its progress is out of sight
+  // the list with its progress is out of sight
   const reading =
-    !documents.some(({ status }) => status === "ready") &&
-    documents.find(({ status }) => status !== "failed");
+    searched.length === 0 &&
+    documents.find(({ status }) => status === "queued" || status === "processing");
   const last = asked.at(-1)?.answer;
   const streaming = last?.state === "streaming";
 
@@ -111,7 +109,6 @@ export function Chat(props: Props) {
     running.current = controller;
     const { signal } = controller;
     setError("");
-    setAway(false);
     onAsked([...asked, { question, answer: NEW_ANSWER }]);
     sourceChanged.current = false;
     let answer = NEW_ANSWER;
@@ -140,8 +137,6 @@ export function Chat(props: Props) {
         onGone();
       } else {
         setError(describe(error));
-        const { status } = error instanceof ApiError ? error : { status: 0 };
-        setAway(status === 0 || status === 429 || status >= 500);
       }
       return false;
     }
@@ -149,31 +144,19 @@ export function Chat(props: Props) {
   }
 
   const reports = exampleReports(list);
+  /** Why it can't be asked live, as the end of "Ask it live: ..." */
   const notLive = (sample: Sample) =>
     streaming
-      ? "Wait until the current answer is finished."
+      ? "when this answer is finished."
       : server === "away"
-        ? "Live questions aren't available right now."
+        ? "not available right now."
         : server !== "ready"
-          ? "You can ask it live as soon as the server has started."
+          ? "as soon as the server has started."
           : !list
-            ? "The example reports aren't loaded yet."
+            ? "as soon as the example reports are loaded."
             : canBeAsked(sample, reports)
               ? ""
-              : "A report it needs isn't available right now.";
-
-  const others = SAMPLES.filter((sample) => !asked.some((turn) => turn.sample === sample));
-  // below the last answer once it is finished: above it, the list would move the text being read
-  const offer = others.length > 0 && !streaming && (
-    <SampleList
-      samples={others}
-      onPick={(sample) => {
-        setError("");
-        setAway(false);
-        onSample(sample);
-      }}
-    />
-  );
+              : "a report it needs isn't available right now.";
 
   function stop() {
     running.current?.abort();
@@ -198,9 +181,10 @@ export function Chat(props: Props) {
                 )
               ) : (
                 <>
-                  Ask about the ticked documents. A number like{" "}
-                  <span className="cite cursor-default">1</span> in the answer opens the page it
-                  came from.
+                  Ask about{" "}
+                  {searched.length === 1 ? nameOf(searched[0].filename) : "the ticked documents"}. A
+                  number like <span className="cite cursor-default">1</span> in the answer opens the
+                  page it came from.
                 </>
               )}
             </p>
@@ -217,7 +201,7 @@ export function Chat(props: Props) {
                 ref={sample && takeFocus}
                 aria-describedby={sample && `recorded-${i}`}
                 tabIndex={sample && -1}
-                className={`mb-5 font-serif leading-[1.1] text-pretty break-words ${
+                className={`mb-4 font-serif leading-[1.1] text-pretty break-words ${
                   // a long one would push its answer out of sight
                   question.length > 150 ? "text-2xl" : "text-[1.875rem] wide:text-[2.3125rem]"
                 }`}
@@ -225,16 +209,11 @@ export function Chat(props: Props) {
                 {question}
               </h2>
               {sample && (
-                <p id={`recorded-${i}`} className="note mx-0 mb-4">
-                  Recorded answer
-                </p>
-              )}
-              <AnswerText question={question} answer={answer} sample={sample} {...citing} />
-              {sample && (
-                <div className="mt-5 flex items-center gap-3">
+                <p className="mb-4 text-sm text-muted">
+                  <span id={`recorded-${i}`}>Recorded answer.</span>{" "}
                   <button
                     type="button"
-                    className="button-quiet"
+                    className="cursor-pointer underline underline-offset-2 hover:text-ink aria-disabled:cursor-default aria-disabled:no-underline"
                     aria-disabled={notLive(sample) !== ""}
                     aria-describedby={`not-live-${i}`}
                     // a double click on the sample may end here
@@ -244,18 +223,11 @@ export function Chat(props: Props) {
                   >
                     Ask it live
                   </button>
-                  {/* beside it, so that nothing moves when it goes away */}
-                  <p id={`not-live-${i}`} className="text-sm text-muted">
-                    {notLive(sample) || "Searches the example reports."}
-                  </p>
-                </div>
+                  {notLive(sample) && ": "}
+                  <span id={`not-live-${i}`}>{notLive(sample)}</span>
+                </p>
               )}
-              {offer && i === asked.length - 1 && (
-                <section className="mt-10">
-                  <h3 className="mb-3 font-medium">Sample questions with recorded answers</h3>
-                  {offer}
-                </section>
-              )}
+              <AnswerText question={question} answer={answer} sample={sample} {...citing} />
             </article>
           ))}
         </div>
@@ -272,18 +244,12 @@ export function Chat(props: Props) {
       <p id="answer-status" aria-live="polite" className="sr-only">
         {!error && last && (asked.at(-1)?.sample ? "Recorded answer." : statusOf(last))}
       </p>
-      <div className="relative px-4 pt-3 pb-4 before:pointer-events-none before:absolute before:inset-x-4 before:bottom-full before:h-6 before:bg-linear-to-t before:from-paper wide:px-8.5 wide:pb-6">
+      <div className="relative px-4 pt-3 pb-4 before:pointer-events-none before:absolute before:inset-x-4 before:bottom-full before:h-6 before:bg-linear-to-t before:from-paper wide:px-8.5">
         <div className="mx-auto max-w-[42rem]">
           {error && (
             <p role="alert" className="mb-2 text-problem">
               {error}
             </p>
-          )}
-          {away && offer && asked.length === 0 && (
-            <section className="mt-4 mb-4 max-h-[40dvh] overflow-y-auto pr-3">
-              <h3 className="mb-3 font-medium">Sample questions with recorded answers</h3>
-              {offer}
-            </section>
           )}
           <QuestionBox
             label="Your question"
@@ -296,10 +262,11 @@ export function Chat(props: Props) {
             streaming={streaming}
             onStop={stop}
           />
-          <div className="mt-2 text-sm text-muted">
+          {/* its place stays, so that the box doesn't move */}
+          <div className="mt-2 min-h-5 text-sm text-muted">
             <span id="searched">
               {SERVER_NEWS[server] ||
-                (list ? whatIsSearched(list, searched.length) : "The documents aren't loaded yet.")}
+                (list ? whatIsMissing(list, searched.length) : "The documents aren't loaded yet.")}
             </span>{" "}
             {server === "away" && <TryAgain onClick={onTryAgain} />}
           </div>
@@ -314,12 +281,15 @@ const takeFocus = (heading: HTMLElement | null) => heading?.focus();
 /** The new question goes to the top and stays there, so that the text doesn't move while read. */
 const showFromTop = (article: HTMLElement | null) => article?.scrollIntoView();
 
-function whatIsSearched(documents: Document[], searched: number): string {
-  if (searched) return `Searches ${searched} ${searched === 1 ? "document" : "documents"}.`;
-  if (documents.some(({ status }) => status === "ready")) return "Tick a document to search it.";
-  return documents.every(({ status }) => status === "failed")
-    ? "There is no document to search. Upload a PDF first."
-    : "You can ask as soon as a document has been read.";
+/** Only what keeps the visitor from asking. */
+function whatIsMissing(documents: Document[], searched: number): string {
+  if (searched) return "";
+  if (documents.some(({ status }) => status === "queued" || status === "processing")) {
+    return "You can ask as soon as your document has been read.";
+  }
+  return documents.some(({ status }) => status === "ready")
+    ? "Tick a document to search it."
+    : "There is no document to search. Upload a PDF first.";
 }
 
 /** What is announced beside the sentences. An error is an alert of its own. */
@@ -364,7 +334,7 @@ function AnswerText({ question, answer, sample, ...citing }: Citing & Asked) {
         </p>
       )}
       {sentences.length > 0 && (
-        <p className="mt-5 text-[0.90625rem] text-pretty text-muted">
+        <p className="mt-5 text-sm text-pretty text-muted">
           Quotes are checked word for word. Whether they support the claim is not.
         </p>
       )}
@@ -392,7 +362,7 @@ function SentenceText({ sentence, opened, onOpen }: Citing & { sentence: Sentenc
               <button
                 type="button"
                 className={part.found ? "cite" : "cite cite-lost"}
-                title={`${part.filename}, page ${part.page}`}
+                title={`${nameOf(part.filename)}, page ${part.page}`}
                 aria-label={sourceName(part)}
                 aria-current={part === opened || undefined}
                 onClick={() => onOpen(part)}
@@ -415,7 +385,7 @@ function SentenceText({ sentence, opened, onOpen }: Citing & { sentence: Sentenc
 }
 
 const sourceName = ({ number, filename, page }: Citation) =>
-  `Source ${number}, ${filename}, page ${page}`;
+  `Source ${number}, ${nameOf(filename)}, page ${page}`;
 
 const sumText = (expression: string) => `calculated: ${expression}`;
 
@@ -455,8 +425,8 @@ function Found({ question, trace, ms, sample }: Finding) {
     ms && ["Whole answer, from the start", ms.total],
   ].filter((time) => !!time) as [string, number][];
   return (
-    <details className="mt-3 text-sm">
-      <summary className="w-fit cursor-pointer py-1 text-[0.9375rem] font-medium underline-offset-4 hover:underline">
+    <details className="mt-1 text-sm">
+      <summary className="w-fit cursor-pointer py-1 text-muted underline-offset-4 hover:underline">
         How this was found{ms && ` (${duration(ms.total)})`}
       </summary>
       <div className="mt-2 flex flex-col gap-4">
@@ -485,7 +455,9 @@ function Found({ question, trace, ms, sample }: Finding) {
               // biome-ignore lint/suspicious/noArrayIndexKey: the list never changes
               <tr key={i} className="align-baseline">
                 <td title={hit.filename}>
-                  <span className="line-clamp-2 [overflow-wrap:anywhere]">{hit.filename}</span>
+                  <span className="line-clamp-2 [overflow-wrap:anywhere]">
+                    {nameOf(hit.filename)}
+                  </span>
                 </td>
                 <td>{hit.page}</td>
                 <td>{hit.vector_rank ?? UNRANKED}</td>

@@ -78,12 +78,14 @@
   .start-column {
     display: flex;
     flex-direction: column;
+    max-width: 46rem;
+    min-height: 100dvh;
+    margin-inline: auto;
   }
 
   .documents {
-    grid-area: documents;
     scrollbar-width: thin; /* names are long and the column is narrow */
-    @apply bg-panel p-4 text-[0.9375rem];
+    @apply p-4 text-[0.9375rem];
 
     &[popover] {
       position: fixed;
@@ -94,6 +96,7 @@
       border: 0;
       overflow-y: auto;
       color: inherit;
+      @apply bg-panel;
     }
 
     &::backdrop {
@@ -143,33 +146,8 @@
   @variant wide {
     .screen {
       grid-template:
-        "title chat source" auto
-        "documents chat source" minmax(0, 1fr) / 17rem minmax(20rem, 1fr) minmax(0, 44%);
-      background: linear-gradient(var(--color-panel)) 0 0 / 17rem 100% no-repeat;
-    }
-
-    .screen-start {
-      display: grid;
-      min-height: 100dvh;
-      grid-template: none / minmax(0, 1fr) minmax(0, 44%);
-      background: none;
-
-      aside.source {
-        position: sticky;
-        top: 0;
-        grid-area: auto;
-        height: 100dvh;
-        overflow: hidden; /* the page goes on below the edge */
-      }
-    }
-
-    .documents {
-      overflow-y: auto;
-      @apply px-6;
-    }
-
-    .screen-start .documents {
-      @apply px-11;
+        "title source" auto
+        "chat source" minmax(0, 1fr) / minmax(0, 1fr) minmax(0, 1fr);
     }
 
     .screen-start .upload {
@@ -185,10 +163,6 @@
         grid-area: 1 / 2;
       }
     }
-  }
-
-  .screen-start .documents {
-    background: none;
   }
 
   .band {
