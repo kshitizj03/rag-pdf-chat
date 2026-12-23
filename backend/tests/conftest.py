@@ -18,6 +18,7 @@ def no_real_provider(request, monkeypatch):
     reach the real one."""
     if not request.node.get_closest_marker("live"):
         monkeypatch.setenv("CLOUDFLARE_BASE_URL", "http://127.0.0.1:9")
+        monkeypatch.setenv("LLM_BASE_URL", "")  # it would be used instead of a test's own
 
 
 @pytest.fixture

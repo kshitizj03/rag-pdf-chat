@@ -797,8 +797,19 @@ async def test_checker_gets_what_the_visitor_typed(
     assert model.calls[-1][-1]["content"].endswith("Question: THIRD?")
 
 
-def test_tests_cannot_reach_the_real_provider():
-    assert Settings(database_url="unused").cloudflare_base_url == "http://127.0.0.1:9"
+@pytest.fixture(scope="class")  # wider than no_real_provider's, so it is set up first
+def provider_in_the_environment():
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("CLOUDFLARE_BASE_URL", "http://cloudflare.invalid")
+        patch.setenv("LLM_BASE_URL", "http://llm.invalid")
+        yield
+
+
+def test_tests_cannot_reach_the_real_provider(provider_in_the_environment):
+    settings = Settings(database_url="unused")
+
+    assert settings.cloudflare_base_url == "http://127.0.0.1:9"
+    assert settings.llm_base_url == ""
 
 
 @pytest.mark.parametrize("value, expected", [("", None), ("{}", {}), ('{"a": 1}', {"a": 1})])
