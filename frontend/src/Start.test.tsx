@@ -93,6 +93,11 @@ const LIVE: [string, object][] = [
   ["sentence", { no_source: false, numbers: [] }],
   ["done", { declined: false, ms: { first_token: 1, total: 2 } }],
 ];
+/** For each article, whether the other samples stand in it. */
+const listed = () =>
+  screen
+    .getAllByRole("article")
+    .map((article) => !!within(article).queryByRole("list", { name: "Sample questions" }));
 const FIRST = firstFound(playSample(SAMPLES[0]));
 
 test("the recorded samples are complete", () => {
@@ -225,7 +230,35 @@ test("a recorded answer can be asked live, once the API answers", async () => {
   expect(asked().at(-1).history).toEqual([
     { question: SAMPLES[0].question, answer: "Live words." },
   ]);
-  within(screen.getAllByRole("article")[1]).getByRole("list", { name: "Sample questions" });
+  expect(listed()).toEqual([false, false, true]);
+});
+
+test("the samples are listed below the last answer only, once it is finished", async () => {
+  serve(...LIVE);
+  await open();
+  await pick(0);
+  expect(listed()).toEqual([true]);
+  let finish = (_: Response) => {};
+  const answer = answers["/api/questions"];
+  answers["/api/questions"] = () =>
+    new Promise((resolve) => {
+      finish = resolve;
+    });
+  await put("What else?");
+  expect(listed()).toEqual([false, false]);
+  await act(async () => finish(await answer()));
+  expect(listed()).toEqual([false, true]);
+
+  // refused, it leaves the last answer as it was, and an answer that breaks off is the last one
+  answers["/api/questions"] = () => json({ detail: "Daily limit." }, 429);
+  await put("And now?");
+  screen.getByRole("alert");
+  expect(listed()).toEqual([false, true]);
+  serve(["error", { detail: "The answer model isn't available right now.", request_id: "r" }]);
+  fireEvent.click(button("Ask"));
+  await wait();
+  expect(listed()).toEqual([false, false, true]);
+  expect(screen.getAllByRole("list", { name: "Sample questions" })).toHaveLength(1);
 });
 
 test("a follow-up to a recorded answer sends it along", async () => {
@@ -373,6 +406,11 @@ test("the start screen stays although example reports exist, until the first upl
 });
 
 const main = () => screen.getByRole("main");
+/** What scrolls in the chat. A focus around it would take Page Down away from it. */
+const scroller = () => {
+  expect(main().hasAttribute("tabindex")).toBe(false);
+  return main().querySelector(".overflow-y-auto");
+};
 const box = () => screen.getByRole<HTMLTextAreaElement>("textbox");
 const type = (value: string) => fireEvent.change(box(), { target: { value } });
 
@@ -393,6 +431,7 @@ test("asks again after giving up when the visitor wants it", async () => {
   await wait();
   screen.getByRole("checkbox", { name: REPORT.filename });
   expect(screen.queryByText(AWAY)).toBeNull();
+  expect(document.activeElement).toBe(scroller());
 });
 
 test.each([
@@ -430,7 +469,7 @@ test("the focus moves on when the start screen goes away by itself", async () =>
   sample(1).focus();
   await arrive();
   expect(headline()).toBeNull();
-  expect(document.activeElement).toBe(main());
+  expect(document.activeElement).toBe(scroller());
 });
 
 test("a question half typed on the start screen goes on in the chat", async () => {

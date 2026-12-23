@@ -1,4 +1,4 @@
-import { type Dispatch, type SetStateAction, useEffect, useRef, useState } from "react";
+import { type Dispatch, type Ref, type SetStateAction, useEffect, useRef, useState } from "react";
 import {
   type Answer,
   applyEvent,
@@ -35,6 +35,8 @@ type Props = Citing & {
   server: Server;
   /** Asks the server again after it was given up. */
   onTryAgain: () => void;
+  /** What scrolls. It can take the focus, as anything around it would keep Page Down from it. */
+  scroller: Ref<HTMLDivElement>;
   draft: string;
   onDraft: Dispatch<SetStateAction<string>>;
   /** The draft has been sent already, on the start screen. */
@@ -53,7 +55,7 @@ type Props = Citing & {
 
 export function Chat(props: Props) {
   const { server, unticked, asked, onAsked, onGone, onAnswered, onSample, ...rest } = props;
-  const { onTryAgain, draft, onDraft, askNow, documents: list, ...citing } = rest;
+  const { onTryAgain, scroller, draft, onDraft, askNow, documents: list, ...citing } = rest;
   const documents = list ?? [];
   const [error, setError] = useState("");
   const [away, setAway] = useState(false); // a limit is reached, or the server or its model is away
@@ -96,6 +98,8 @@ export function Chat(props: Props) {
     if (!(await send(question, history, searched))) onDraft((draft) => draft || question);
   }
 
+  // In development strict mode runs this twice and the question is sent twice, the first one
+  // cancelled at once by the effect above. The built site has no such second run.
   // biome-ignore lint/correctness/useExhaustiveDependencies: once, when the chat appears
   useEffect(() => {
     if (askNow) submit();
@@ -159,6 +163,7 @@ export function Chat(props: Props) {
               : "A report it needs isn't available right now.";
 
   const others = SAMPLES.filter((sample) => !asked.some((turn) => turn.sample === sample));
+  // below the last answer once it is finished: above it, the list would move the text being read
   const offer = others.length > 0 && !streaming && (
     <SampleList
       samples={others}
@@ -169,12 +174,6 @@ export function Chat(props: Props) {
       }}
     />
   );
-  // below the last answer to a sample question, recorded or live, or one that has just failed
-  const offeredAt = asked.findLastIndex(
-    ({ question, answer }, i) =>
-      SAMPLES.some((sample) => sample.question === question) ||
-      (answer.state === "error" && i === asked.length - 1),
-  );
 
   function stop() {
     running.current?.abort();
@@ -183,7 +182,11 @@ export function Chat(props: Props) {
 
   return (
     <>
-      <div className="min-h-0 grow overflow-y-auto px-4 wide:px-8.5">
+      <div
+        ref={scroller}
+        tabIndex={-1}
+        className="min-h-0 grow overflow-y-auto px-4 focus-visible:-outline-offset-2 wide:px-8.5"
+      >
         <div className="mx-auto h-full max-w-[42rem]">
           {asked.length === 0 && documents.length > 0 && (
             <p className="max-w-[32rem] pt-6 text-lg text-pretty text-muted [overflow-wrap:anywhere] wide:pt-16">
@@ -247,7 +250,7 @@ export function Chat(props: Props) {
                   </p>
                 </div>
               )}
-              {offer && i === offeredAt && (
+              {offer && i === asked.length - 1 && (
                 <section className="mt-10">
                   <h3 className="mb-3 font-medium">Sample questions with recorded answers</h3>
                   {offer}
@@ -276,7 +279,7 @@ export function Chat(props: Props) {
               {error}
             </p>
           )}
-          {away && offer && (offeredAt < 0 || offeredAt < asked.length - 1) && (
+          {away && offer && asked.length === 0 && (
             <section className="mt-4 mb-4 max-h-[40dvh] overflow-y-auto pr-3">
               <h3 className="mb-3 font-medium">Sample questions with recorded answers</h3>
               {offer}

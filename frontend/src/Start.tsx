@@ -8,7 +8,7 @@ import { exampleReports, playSample, SAMPLES, type Sample } from "./samples";
 type Picking = { onPick: (sample: Sample) => void };
 
 type Props = Picking & {
-  ref: Ref<HTMLElement>;
+  ref: Ref<HTMLDivElement>;
   documents: Document[] | null;
   draft: string;
   onDraft: (draft: string) => void;

@@ -18,6 +18,7 @@ export function App() {
   const [opened, setOpened] = useState<Opened | null>(null);
   const [gone, setGone] = useState(0); // how often a question has found a document gone
   const chat = useRef<HTMLElement>(null);
+  const content = useRef<HTMLDivElement>(null); // takes the focus when a control with it goes away
   const documentsPanel = useRef<HTMLElement>(null);
   const documentsButton = useRef<HTMLButtonElement>(null);
 
@@ -36,7 +37,7 @@ export function App() {
     const same =
       left.closest(".question-box") &&
       chat.current?.querySelector<HTMLElement>(`.question-box ${left.tagName}`);
-    (same || chat.current)?.focus();
+    (same || content.current)?.focus();
     if (left instanceof HTMLTextAreaElement && same instanceof HTMLTextAreaElement) {
       same.setSelectionRange(left.selectionStart, left.selectionEnd);
     }
@@ -71,7 +72,7 @@ export function App() {
   if (!wide && opened?.unasked) setOpened(null);
 
   function tryAgain() {
-    chat.current?.focus({ preventScroll: true }); // the button goes away
+    content.current?.focus({ preventScroll: true }); // the button goes away
     askServer();
   }
 
@@ -110,7 +111,7 @@ export function App() {
         </header>
         {start && (
           <Start
-            ref={chat}
+            ref={content}
             documents={documents}
             draft={draft}
             onDraft={setDraft}
@@ -176,11 +177,12 @@ export function App() {
         {SERVER_NEWS[server]}
       </p>
       {!start && (
-        <main ref={chat} tabIndex={-1} className="flex min-h-0 min-w-0 flex-col [grid-area:chat]">
+        <main ref={chat} className="flex min-h-0 min-w-0 flex-col [grid-area:chat]">
           <div ref={setChatPlace} />
           <Chat
             server={server}
             onTryAgain={tryAgain}
+            scroller={content}
             draft={draft}
             onDraft={setDraft}
             askNow={askNow}
