@@ -244,7 +244,7 @@ export function Documents(props: Props) {
       {!hidden && listProblem}
       {place &&
         createPortal(
-          <div className="mx-4 mt-2 mb-2 flex flex-col gap-1 rounded-md bg-pad px-3 py-2 text-sm text-ink [overflow-wrap:anywhere] empty:hidden">
+          <div className="mx-auto my-2 flex w-[calc(100%-2rem)] max-w-[42rem] flex-col gap-1 rounded-md bg-pad px-3 py-2 text-sm text-ink [overflow-wrap:anywhere] empty:hidden">
             {[...news].map((text) => text && <p key={text}>{text}</p>)}
             {problem}
             {listProblem}

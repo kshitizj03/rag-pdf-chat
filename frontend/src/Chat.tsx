@@ -366,7 +366,7 @@ function Found({ question, trace, ms }: { question: string; trace: Trace; ms: An
             <tr>
               <th className="font-normal">Document</th>
               <th className="w-12 font-normal">Page</th>
-              <th className="w-20 font-normal">Rank by meaning</th>
+              <th className="w-18 font-normal">Rank by meaning</th>
               <th className="w-18 font-normal">Rank by words</th>
             </tr>
           </thead>
