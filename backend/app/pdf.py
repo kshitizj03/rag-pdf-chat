@@ -8,9 +8,10 @@ from pathlib import Path
 
 # importing pymupdf takes about 5 s on the live host, so a new child gets its own, longer limit
 STARTUP_SECONDS = 60
-# Address space limit for the child: a small file must not eat a 512 MB host. Real memory runs about
-# 40 MB below it, and the largest filing we use needs 110 MB.
-MEMORY_LIMIT_BYTES = 256 * 1024 * 1024
+# Address space limit for the child: a small file must not eat a 512 MB host, where the API and the
+# worker have one each. Real memory runs about 40 MB below it, and the largest filing we use needs
+# 117 MB.
+MEMORY_LIMIT_BYTES = 192 * 1024 * 1024
 # drawn pages: sharp enough to read, and no side so long that a huge page fills the memory
 DPI = 130
 MAX_SIDE = 1600
