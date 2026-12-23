@@ -5,6 +5,7 @@ import multiprocessing
 import signal
 import threading
 from pathlib import Path
+from typing import NoReturn
 
 # importing pymupdf takes about 5 s on the live host, so a new child gets its own, longer limit
 STARTUP_SECONDS = 60
@@ -208,9 +209,15 @@ class PdfReader:
             self._process = process
             child_end.close()
             self._receive(STARTUP_SECONDS)
-        except (EOFError, OSError) as error:
-            self.close()
+        except BaseException as error:
+            self._give_up(error)
+
+    def _give_up(self, error: BaseException) -> NoReturn:
+        """The child may still answer, and the next call would take that for its own answer."""
+        self.close()
+        if isinstance(error, (EOFError, OSError)):
             raise PdfTimeout from error
+        raise error
 
     def _receive(self, seconds: float):
         # recv() waits without a limit once an answer has begun. Killing the child ends it: EOFError
@@ -226,9 +233,8 @@ class PdfReader:
         try:
             self._conn.send((operation, str(path), arguments, self.timeout_seconds))
             ok, value = self._receive(self.timeout_seconds)
-        except (EOFError, OSError) as error:
-            self.close()
-            raise PdfTimeout from error
+        except BaseException as error:
+            self._give_up(error)
         if not ok:
             if value != PASSWORD_PROTECTED:
                 # the child may still hold most of its memory limit and fail a good file with it.

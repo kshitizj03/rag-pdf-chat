@@ -228,6 +228,24 @@ def test_a_reply_that_stops_halfway_ends_the_call(reader, pdf_file, monkeypatch)
     assert reader.page_count(path) == 1
 
 
+@pytest.mark.parametrize("running", [True, False], ids=["call", "start"])
+def test_an_answer_that_was_not_taken_is_not_the_next_ones(reader, tmp_path, monkeypatch, running):
+    paths = [tmp_path / name for name in ("a.pdf", "b.pdf")]
+    for path, text in zip(paths, ("of A", "of B"), strict=True):
+        path.write_bytes(make_pdf([text]))
+    if running:
+        reader.start()
+
+    def no_threads_left(timer):
+        raise RuntimeError("can't start new thread")
+
+    with monkeypatch.context() as patch, pytest.raises(RuntimeError):
+        patch.setattr(threading.Timer, "start", no_threads_left)
+        reader.read_pages(paths[0], 0, 1)
+
+    assert [text.strip() for text in reader.read_pages(paths[1], 0, 1)] == ["of B"]
+
+
 def test_child_ends_itself_when_nobody_takes_its_answer(reader, pdf_file):
     path = pdf_file(make_noise_pdf())
     reader.page_count(path)
