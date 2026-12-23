@@ -54,7 +54,7 @@ export function App() {
       }}
     >
       <header className="flex items-center justify-between gap-4 px-4 py-3 [grid-area:title] wide:px-6 wide:pt-5">
-        <h1 className="font-display text-xl font-medium">Ask your filings</h1>
+        <h1 className="font-display text-xl font-medium">Ask and Cite</h1>
         {!start && (
           <button
             type="button"
@@ -69,7 +69,7 @@ export function App() {
       {start && (
         <main className="px-4 pt-6 pb-2 [grid-area:chat] wide:px-6 wide:pt-20">
           <h2 className="max-w-[18em] font-display text-3xl leading-[1.08] font-medium text-balance wide:text-[3.5rem]">
-            Ask a filing, then check the answer on its page
+            Ask a PDF, then check the answer on its page
           </h2>
           <p className="mt-5 max-w-[36rem] text-lg text-pretty text-soft">
             Upload an annual report, or any PDF with text, and ask about it. Every quote in the

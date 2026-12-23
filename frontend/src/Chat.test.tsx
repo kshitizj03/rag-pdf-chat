@@ -540,7 +540,8 @@ test("the progress of the first document is shown where the answers will be", as
 
 test("without a document the screen explains itself, and there is nothing to ask", async () => {
   await open();
-  screen.getByRole("heading", { name: "Ask a filing, then check the answer on its page" });
+  screen.getByRole("heading", { name: "Ask and Cite" });
+  screen.getByRole("heading", { name: "Ask a PDF, then check the answer on its page" });
   screen.getByText(/^Upload an annual report, or any PDF with text, and ask about it\./);
   screen.getByRole("heading", { name: "Documents" });
   expect(screen.queryByRole("textbox")).toBeNull();
