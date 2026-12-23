@@ -30,6 +30,8 @@ MAX_FAILED = 100
 MAX_WAITING = 20
 # more than a printed page holds. locate keeps what it was given, at 10 MB for 300,000 characters
 MAX_PAGE_TEXT = 50_000
+# the longest quote takes 7,300 bytes when every character is written as two \u escapes
+MAX_BODY_BYTES = 8 * 1024
 NOT_SHOWN = "This page can't be shown right now."
 
 router = APIRouter()
@@ -256,7 +258,7 @@ class Quote(BaseModel):
         return pieces
 
 
-@router.post("/api/documents/{document_id}/pages/{page}/boxes")
+@router.post("/api/documents/{document_id}/pages/{page}/boxes", max_body_size=MAX_BODY_BYTES)
 async def page_boxes(
     document_id: UUID,
     page: int,

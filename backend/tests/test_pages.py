@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 import signal
 import threading
@@ -683,3 +684,18 @@ async def test_a_failing_document_is_left_alone_longer_each_time(
     assert await tried(0)
     assert not await tried(29)
     assert await tried(1)
+
+
+async def test_body_limit_fits_the_longest_quote(client, visitor, store, caplog):
+    headers, me = await visitor()
+    path = f"/api/documents/{await store(me)}/pages/1/boxes"
+    headers["Content-Type"] = "application/json"
+    # 600 characters that JSON writes as 12 bytes each
+    longest = json.dumps({"pieces": ["\N{GRINNING FACE}" * 60] * 10})
+    huge = json.dumps({"pieces": ["one"], "more": "secret words " * 1000})
+
+    assert (await client.post(path, headers=headers, content=longest)).status_code == 200
+    response = await client.post(path, headers=headers, content=huge)
+
+    assert response.status_code == 413
+    assert "secret" not in response.text + caplog.text
