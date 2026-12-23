@@ -323,3 +323,10 @@ def test_upright_page_reads_as_the_library_reads_it(reader, pdf_file):
         expected = page.get_text("text", sort=True)
         path = pdf_file(doc.tobytes())
     assert reader.read_pages(path, 0, 1) == [expected]
+
+
+def test_words_cut_by_the_page_edge_stay_on_the_page(reader, pdf_file):
+    corners = [(-5, 6, "Topleft"), (575, 845, "Bottomright")]
+    words = reader.page_words(pdf_file(make_page(corners)), 1)
+    assert len(words) == 2
+    assert all(0 <= value <= 1 for word in words for value in word[:4])

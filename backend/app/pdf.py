@@ -53,6 +53,11 @@ def _shown_textpage(page, flags: int):
     return page.get_textpage(clip=page.rect, flags=flags, matrix=page.rotation_matrix)
 
 
+def _on_page(position: float) -> float:
+    """A word cut by the edge of the page reaches past it."""
+    return min(max(position, 0.0), 1.0)
+
+
 def _page_count(doc) -> int:
     return doc.page_count
 
@@ -95,7 +100,8 @@ def _page_words(doc, number: int) -> list[tuple[float, float, float, float, str]
         total += len(word)
         if total > MAX_CHARACTERS:
             raise _TooMuchText
-        words.append((x0 / width, y0 / height, x1 / width, y1 / height, word))
+        box = (x0 / width, y0 / height, x1 / width, y1 / height)
+        words.append((*map(_on_page, box), word))
     return words
 
 

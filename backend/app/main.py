@@ -48,7 +48,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             try:
                 yield
             finally:
-                app.state.pages.close()
+                await app.state.pages.close()
 
     app = FastAPI(lifespan=lifespan)
     app.state.pool = pool

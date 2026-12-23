@@ -3,7 +3,9 @@
 import asyncio
 import shutil
 import tempfile
-import threading
+import time
+from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from uuid import UUID
 
@@ -14,6 +16,13 @@ from app.pdf import BadPdf, PdfReader, PdfTimeout
 from app.visitors import current_visitor, visible_documents
 
 MAX_FILES = 5
+# a cached file is removed this long after it was fetched: the document may have expired
+FILE_SECONDS = 600
+# a document that hung or broke the reader is not tried again for this long
+FAILED_SECONDS = 300
+MAX_FAILED = 100
+# requests of one visitor in the queue. The server takes 50 connections in all
+MAX_WAITING = 20
 NOT_SHOWN = "This page can't be shown right now."
 
 router = APIRouter()
@@ -24,21 +33,62 @@ class Pages:
 
     def __init__(self, timeout_seconds: float):
         self._reader = PdfReader(timeout_seconds)  # its child starts on first use
-        # only for the threads: a cancelled request gives up its turn while its thread still runs
-        self._lock = threading.Lock()
-        # one request at a time, so a file is fetched once and is not removed before it is used
+        # one request at a time, so a file is fetched once and is not evicted before it is used
         # ponytail: requests for cached files wait too; one lock per document if that shows
         self._turn = asyncio.Lock()
         self._folder = Path(tempfile.mkdtemp(prefix="pages-"))  # only this user can enter it
-        self._recent: dict[Path, None] = {}  # oldest first
+        # least recently used first, each with the timer that removes it
+        self._files: dict[Path, asyncio.TimerHandle] = {}
+        self._in_use: Path | None = None  # None too once it has to go after this use
+        self._failed: dict[UUID, float] = {}  # until when, oldest first
+        self._waiting: dict[int, int] = {}  # by visitor
+        self._closed = False
 
     def _path(self, document_id: UUID) -> Path:
         return self._folder / f"{document_id}.pdf"
 
-    async def read(self, pool: AsyncConnectionPool, document_id: UUID, operation: str, page: int):
-        """`PdfReader.<operation>` on the document. None if it or the page is not there."""
-        path = self._path(document_id)
-        async with self._turn:
+    def _has_failed(self, document_id: UUID) -> bool:
+        return time.monotonic() < self._failed.get(document_id, 0)
+
+    async def read(
+        self,
+        pool: AsyncConnectionPool,
+        visitor_id: int,
+        document_id: UUID,
+        operation: str,
+        page: int,
+        client_gone: Callable[[], bool],
+    ):
+        """`PdfReader.<operation>` on the document.
+
+        None if the document or the page is not there, or nobody waits for the answer any more.
+        Raises PdfTimeout or BadPdf when it can't be done now.
+        """
+        waiting = self._waiting.get(visitor_id, 0)
+        if self._has_failed(document_id) or waiting >= MAX_WAITING:
+            raise PdfTimeout
+        self._waiting[visitor_id] = waiting + 1
+        try:
+            async with asyncio.timeout(self._reader.timeout_seconds):  # TimeoutError after that
+                await self._turn.acquire()
+            try:
+                if self._closed or self._has_failed(document_id):
+                    raise PdfTimeout
+                if client_gone():
+                    return None
+                return await self._read(pool, document_id, operation, page)
+            finally:
+                self._turn.release()
+        except TimeoutError:
+            raise PdfTimeout from None
+        finally:
+            self._waiting[visitor_id] -= 1
+            if not self._waiting[visitor_id]:
+                del self._waiting[visitor_id]
+
+    async def _read(self, pool, document_id: UUID, operation: str, page: int):
+        path = self._in_use = self._path(document_id)
+        try:
             content = None
             if not path.exists():
                 async with pool.connection() as conn:
@@ -51,32 +101,66 @@ class Pages:
                 if row is None:
                     return None
                 content = row[0]
-            method = getattr(self._reader, operation)
-            return await asyncio.to_thread(self._use, path, content, method, page)
-
-    def _use(self, path: Path, content: bytes | None, method, page: int):
-        with self._lock:
-            if content is not None:
-                part = path.with_suffix(".part")
-                part.write_bytes(content)
-                part.rename(path)
-            self._recent.pop(path, None)
-            self._recent[path] = None
-            for old in list(self._recent)[:-MAX_FILES]:
+                self._remove(path)
+                loop = asyncio.get_running_loop()
+                self._files[path] = loop.call_later(FILE_SECONDS, self.forget, document_id)
+            else:
+                self._files[path] = self._files.pop(path)
+            for old in list(self._files)[:-MAX_FILES]:
                 self._remove(old)
-            return method(path, page)
+
+            method = getattr(self._reader, operation)
+            call = asyncio.create_task(asyncio.to_thread(self._use, path, content, method, page))
+            call.add_done_callback(partial(self._note_failure, document_id))
+            try:
+                return await asyncio.shield(call)
+            except asyncio.CancelledError:
+                await asyncio.wait({call})  # the turn is held as long as the thread runs
+                raise
+        finally:
+            if self._in_use != path:  # forgotten while it was fetched or read
+                self._remove(path)
+            self._in_use = None
+
+    @staticmethod
+    def _use(path: Path, content: bytes | None, method, page: int):
+        if content is not None:
+            part = path.with_suffix(".part")
+            part.write_bytes(content)
+            part.rename(path)
+        return method(path, page)
+
+    def _note_failure(self, document_id: UUID, call: asyncio.Task) -> None:
+        if not isinstance(call.exception(), (BadPdf, PdfTimeout)):
+            return
+        self._failed.pop(document_id, None)
+        self._failed[document_id] = time.monotonic() + FAILED_SECONDS
+        if len(self._failed) > MAX_FAILED:
+            del self._failed[next(iter(self._failed))]
 
     def _remove(self, path: Path) -> None:
-        self._recent.pop(path, None)
+        if timer := self._files.pop(path, None):
+            timer.cancel()
         path.unlink(missing_ok=True)
 
     def forget(self, document_id: UUID) -> None:
-        self._remove(self._path(document_id))
+        """Remove the cached file now, or when the call that is using it has ended."""
+        path = self._path(document_id)
+        if path == self._in_use:
+            self._in_use = None
+        else:
+            self._remove(path)
 
-    def close(self) -> None:
-        self._reader.kill()  # ends a call that is running, so the lock comes free
-        with self._lock:
-            self._reader.close()
+    async def close(self) -> None:
+        self._closed = True
+        turn = asyncio.create_task(self._turn.acquire())
+        while not turn.done():
+            self._reader.kill()  # repeated, because a thread may only just be starting the child
+            await asyncio.wait({turn}, timeout=0.1)
+        self._turn.release()  # those still waiting see _closed and leave
+        await asyncio.to_thread(self._reader.close)
+        for path in list(self._files):
+            self._remove(path)
         shutil.rmtree(self._folder, ignore_errors=True)
 
 
@@ -86,10 +170,20 @@ async def _read(request: Request, visitor_id: int, document_id: UUID, operation:
         visible = await visible_documents(conn, visitor_id, only=[document_id])
     if not visible:  # also when the file is still cached
         raise HTTPException(404, "No such page.")
+
+    # request.is_disconnected() is always False behind the app's http middleware, so wait for it
+    async def hang_up():
+        while (await request.receive())["type"] != "http.disconnect":
+            pass
+
+    watcher = asyncio.create_task(hang_up())
+    pages = request.app.state.pages
     try:
-        result = await request.app.state.pages.read(pool, document_id, operation, page)
+        result = await pages.read(pool, visitor_id, document_id, operation, page, watcher.done)
     except (BadPdf, PdfTimeout):
         raise HTTPException(503, NOT_SHOWN) from None
+    finally:
+        watcher.cancel()
     if result is None:
         raise HTTPException(404, "No such page.")
     return result

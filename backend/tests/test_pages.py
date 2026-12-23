@@ -1,12 +1,16 @@
 import asyncio
 import os
 import signal
+import threading
+import time
+from contextlib import asynccontextmanager
 from uuid import uuid4
 
 import psycopg
 import pytest
+import uvicorn
 
-from tests.pdfs import make_pdf
+from tests.pdfs import make_hanging_pdf, make_pdf
 
 PDF = make_pdf(["one", "two", "three"])
 
@@ -179,7 +183,7 @@ async def test_no_connection_is_held_while_waiting_for_the_reader(client, visito
     documents = [await store(me), await store(me)]
     pool = client._transport.app.state.pool
 
-    with pages_of(client)._lock:  # the reader is busy
+    async with pages_of(client)._turn:  # the reader is busy
         requests = [asyncio.create_task(client.get(url(d), headers=headers)) for d in documents]
         await asyncio.sleep(1)
         stats = pool.get_stats()
@@ -211,3 +215,222 @@ async def test_unreadable_file(client, visitor, store):
 
     assert response.status_code == 503
     assert response.json()["detail"] == "This page can't be shown right now."
+
+
+@asynccontextmanager
+async def real_server(settings):
+    """Only a real server shows what happens when a client hangs up."""
+    from app.main import create_app
+
+    app = create_app(settings)
+    server = uvicorn.Server(uvicorn.Config(app, port=0, log_config=None))
+    serving = asyncio.create_task(server.serve())
+    while not server.started:
+        await asyncio.sleep(0.05)
+    try:
+        yield app, server.servers[0].sockets[0].getsockname()[1]
+    finally:
+        server.should_exit = True
+        await serving
+
+
+async def send(port, headers, path):
+    reader, writer = await asyncio.open_connection("127.0.0.1", port)
+    lines = [f"GET {path} HTTP/1.1", "Host: test", "Connection: close"]
+    lines += [f"{name}: {value}" for name, value in headers.items()]
+    writer.write(("\r\n".join(lines) + "\r\n\r\n").encode())
+    await writer.drain()
+    return reader, writer
+
+
+async def status(port, headers, path) -> int:
+    reader, writer = await send(port, headers, path)
+    answer = await reader.read()
+    writer.close()
+    return int(answer.split()[1])
+
+
+async def test_client_that_left_is_not_served(settings, visitor, store, file_reads):
+    headers, me = await visitor()
+    document_id = await store(me)
+    async with real_server(settings) as (app, port):
+        async with app.state.pages._turn:  # the reader is busy
+            sent = [await send(port, headers, url(document_id)) for _ in range(3)]
+            await asyncio.sleep(0.5)
+            for _, writer in sent:
+                writer.close()
+            await asyncio.sleep(0.5)
+        await asyncio.sleep(0.5)
+
+        assert file_reads == []
+        assert await status(port, headers, url(document_id)) == 200
+
+
+async def test_hanging_document_does_not_hold_up_others(settings, visitor, store):
+    mine, me = await visitor()
+    theirs, other = await visitor()
+    good, bad = await store(other), await store(me, data=make_hanging_pdf())
+    async with real_server(settings.model_copy(update={"pdf_timeout_seconds": 3})) as (_, port):
+        assert await status(port, theirs, url(good)) == 200  # the child is running
+        sent = [await send(port, mine, url(bad)) for _ in range(8)]
+        await asyncio.sleep(0.5)
+        for _, writer in sent:
+            writer.close()
+
+        started = time.monotonic()
+        assert await status(port, theirs, url(good, 2)) == 200
+        assert time.monotonic() - started < 8
+
+
+async def test_failed_document_is_not_tried_again_for_a_while(client, visitor, store, monkeypatch):
+    from app import pages
+
+    monkeypatch.setattr(pages, "FAILED_SECONDS", 1)
+    headers, me = await visitor()
+    bad, good = await store(me, data=b"%PDF-1.7 junk"), await store(me)
+    reader, calls = pages_of(client)._reader, []
+    page_png = reader.page_png
+    monkeypatch.setattr(reader, "page_png", lambda *a: calls.append(a) or page_png(*a))
+
+    for page in (1, 1, 2):
+        assert (await client.get(url(bad, page), headers=headers)).status_code == 503
+    assert len(calls) == 1
+    assert (await client.get(url(good), headers=headers)).status_code == 200
+
+    await asyncio.sleep(1.1)
+    assert (await client.get(url(bad), headers=headers)).status_code == 503
+    assert len(calls) == 3
+
+
+async def test_only_so_many_failures_are_remembered(client, visitor, store, monkeypatch):
+    from app import pages
+
+    monkeypatch.setattr(pages, "MAX_FAILED", 2)
+    headers, me = await visitor()
+    for _ in range(3):
+        bad = await store(me, data=b"%PDF-1.7 junk")
+        assert (await client.get(url(bad), headers=headers)).status_code == 503
+
+    assert len(pages_of(client)._failed) == 2
+
+
+async def test_wait_for_the_reader_is_limited(make_client, visitor, store):
+    client = await make_client(pdf_timeout_seconds=1)
+    headers, me = await visitor()
+    document_id = await store(me)
+
+    async with pages_of(client)._turn:
+        response = await asyncio.wait_for(client.get(url(document_id), headers=headers), 5)
+
+    assert response.status_code == 503
+    assert (await client.get(url(document_id), headers=headers)).status_code == 200
+
+
+async def test_one_visitor_cannot_fill_the_queue(client, visitor, store, monkeypatch):
+    from app import pages
+
+    monkeypatch.setattr(pages, "MAX_WAITING", 2)
+    mine, me = await visitor()
+    theirs, other = await visitor()
+    documents = [await store(me), await store(me), await store(me)]
+    last = await store(other)
+
+    async with pages_of(client)._turn:
+        waiting = [asyncio.create_task(client.get(url(d), headers=mine)) for d in documents[:2]]
+        await asyncio.sleep(0.5)
+        refused = await asyncio.wait_for(client.get(url(documents[2]), headers=mine), 5)
+        others = asyncio.create_task(client.get(url(last), headers=theirs))
+        await asyncio.sleep(0.5)
+        assert not others.done()
+
+    assert refused.status_code == 503
+    assert [(await r).status_code for r in [*waiting, others]] == [200, 200, 200]
+    assert (await client.get(url(documents[2]), headers=mine)).status_code == 200
+
+
+async def test_file_is_removed_after_a_while(client, visitor, store, monkeypatch, file_reads):
+    from app import pages
+
+    monkeypatch.setattr(pages, "FILE_SECONDS", 1)
+    headers, me = await visitor()
+    document_id = await store(me)
+    assert (await client.get(url(document_id), headers=headers)).status_code == 200
+
+    await asyncio.sleep(1.5)
+
+    assert list(pages_of(client)._folder.iterdir()) == []
+    assert (await client.get(url(document_id), headers=headers)).status_code == 200
+    assert len(file_reads) == 2
+
+
+async def test_file_deleted_while_it_is_fetched(client, visitor, store, monkeypatch):
+    headers, me = await visitor()
+    document_id = await store(me)
+    execute = psycopg.AsyncConnection.execute
+
+    async def delete_after_reading(self, query, *args, **kwargs):
+        cursor = await execute(self, query, *args, **kwargs)
+        if str(query).startswith("SELECT content FROM document_files"):
+            response = await client.delete(f"/api/documents/{document_id}", headers=headers)
+            assert response.status_code == 204
+        return cursor
+
+    monkeypatch.setattr(psycopg.AsyncConnection, "execute", delete_after_reading)
+    await client.get(url(document_id), headers=headers)
+
+    assert list(pages_of(client)._folder.iterdir()) == []
+
+
+async def test_cancelled_request_keeps_its_turn_until_the_reader_is_done(
+    client, visitor, store, pool, monkeypatch
+):
+    _, me = await visitor()
+    document_id = await store(me)
+    pages = pages_of(client)
+    started, finish = threading.Event(), threading.Event()
+
+    def slow(path, page):
+        started.set()
+        finish.wait(10)
+        return path.read_bytes()
+
+    monkeypatch.setattr(pages._reader, "page_png", slow)
+    request = asyncio.create_task(pages.read(pool, me, document_id, "page_png", 1, lambda: False))
+    await asyncio.to_thread(started.wait, 10)
+    request.cancel()
+    await asyncio.sleep(0.2)
+    assert pages._turn.locked()
+
+    finish.set()
+    with pytest.raises(asyncio.CancelledError):
+        await request
+    assert not pages._turn.locked()
+
+
+async def test_close_repeats_the_kill_without_blocking(client, visitor, store, pool, monkeypatch):
+    _, me = await visitor()
+    document_id = await store(me)
+    pages = pages_of(client)
+    started, killed = threading.Event(), threading.Event()
+    kills = []
+
+    def kill():
+        kills.append(1)
+        if len(kills) == 3:  # the first ones miss, like a child that is only just starting
+            killed.set()
+
+    def slow(path, page):
+        started.set()
+        killed.wait(10)
+        return b""
+
+    monkeypatch.setattr(pages._reader, "page_png", slow)
+    monkeypatch.setattr(pages._reader, "kill", kill)
+    request = asyncio.create_task(pages.read(pool, me, document_id, "page_png", 1, lambda: False))
+    await asyncio.to_thread(started.wait, 10)
+
+    await asyncio.wait_for(pages.close(), 5)
+
+    assert len(kills) == 3
+    assert not pages._folder.exists()
+    await request
