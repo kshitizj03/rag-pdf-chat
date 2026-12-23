@@ -6,7 +6,7 @@ import zlib
 
 import pymupdf
 import pytest
-from pdfs import make_pdf
+from pdfs import ink, make_page, make_pdf
 
 
 @pytest.fixture
@@ -14,6 +14,15 @@ def reader():
     from app.pdf import PdfReader
 
     reader = PdfReader(timeout_seconds=2)
+    yield reader
+    reader.close()
+
+
+@pytest.fixture(scope="module")
+def shared_child():
+    from app.pdf import PdfReader
+
+    reader = PdfReader(timeout_seconds=30)
     yield reader
     reader.close()
 
@@ -180,7 +189,7 @@ def test_stuck_child_ends_itself(reader, pdf_file, tmp_path):
     reader.page_count(pdf_file())
     fifo = tmp_path / "stuck"
     os.mkfifo(fifo)  # opening it blocks forever
-    reader._conn.send((str(fifo), None, None, 1))
+    reader._conn.send(("page_count", str(fifo), (), 1))
     reader._conn.close()  # the worker is gone, so nobody will kill the child
     reader._process.join(10)
     assert reader._process.exitcode == -signal.SIGALRM
@@ -211,3 +220,113 @@ def test_not_a_pdf(reader, pdf_file):
     with pytest.raises(BadPdf) as error:
         reader.page_count(pdf_file(png))
     assert error.value.reason == "This PDF could not be read."
+
+
+def png_size(data: bytes) -> tuple[int, int]:
+    assert data[:8] == b"\x89PNG\r\n\x1a\n"
+    return int.from_bytes(data[16:20]), int.from_bytes(data[20:24])
+
+
+def test_page_image_is_at_130_dpi(shared_child, pdf_file):
+    width, height = png_size(shared_child.page_png(pdf_file(), 1))
+    assert abs(width - 595 * 130 / 72) < 1
+    assert abs(height - 842 * 130 / 72) < 1
+
+
+@pytest.mark.parametrize("size", [(14_400, 14_400), (14_400, 100), (100, 14_400)])
+def test_large_page_image_has_no_side_over_1600(shared_child, pdf_file, size):
+    path = pdf_file(make_page([(50, 50, "x")], size=size))
+    assert max(png_size(shared_child.page_png(path, 1))) == 1600
+
+
+@pytest.mark.parametrize("page", [0, -1, 4, 9999])
+def test_no_such_page(shared_child, pdf_file, page):
+    path = pdf_file()
+    assert shared_child.page_png(path, page) is None
+    assert shared_child.page_words(path, page) is None
+
+
+@pytest.mark.parametrize("rotation", [0, 90, 180, 270])
+def test_words_are_where_they_are_shown(shared_child, pdf_file, rotation):
+    # written out of reading order, the last two in one line with slightly different heights
+    words = [(300, 400, "cherry"), (72, 101, "apple"), (200, 100, "banana")]
+    path = pdf_file(make_page(words, rotation))
+    found = shared_child.page_words(path, 1)
+    assert [word[4] for word in found] == ["apple", "banana", "cherry"]
+    as_read = sorted(words, key=lambda w: w[2])  # the texts happen to be in that order
+    for (x0, y0, x1, y1, text), (x, y, _) in zip(found, as_read, strict=True):
+        length = pymupdf.get_text_length(text)
+        assert x0 == pytest.approx(x / 595, abs=0.01)
+        assert x1 == pytest.approx((x + length) / 595, abs=0.01)
+        assert y0 == pytest.approx((y - 11) / 842, abs=0.01)
+        assert y1 == pytest.approx((y + 3) / 842, abs=0.01)
+
+
+def test_a_page_with_too_much_text_has_nothing_to_search(reader, pdf_file):
+    with pymupdf.open() as doc:
+        page = doc.new_page()
+        text = "\n".join(["word " * 100] * 800)  # 400,000 characters
+        page.insert_text((10, 10), text, fontsize=1, lineheight=1.0)
+        path = pdf_file(doc.tobytes(deflate=True))
+    reader.page_count(path)
+    pid = reader._process.pid
+    assert reader.page_words(path, 1) == []
+    assert reader.page_count(path) == 1
+    assert reader._process.pid == pid  # nothing went wrong
+
+
+TABLE = [
+    (x, y, cell)
+    for y, row in [
+        (100, ("Segment", "2021", "2020")),
+        (120, ("Total Company", "1,577", "1,420")),
+        (140, ("Health Care", "310", "295")),
+    ]
+    for x, cell in zip((72, 250, 350), row, strict=True)
+]
+
+
+@pytest.mark.parametrize("rotation", [90, 180, 270])
+def test_rotated_table_reads_row_by_row(shared_child, pdf_file, rotation):
+    [upright] = shared_child.read_pages(pdf_file(make_page(TABLE)), 0, 1)
+    path = pdf_file(make_page(TABLE, rotation))
+    [text] = shared_child.read_pages(path, 0, 1)
+    assert [line.split() for line in text.splitlines() if line] == [
+        ["Segment", "2021", "2020"],
+        ["Total", "Company", "1,577", "1,420"],
+        ["Health", "Care", "310", "295"],
+    ]
+    assert text == upright
+    # the highlight looks for words of the passage text among the word positions
+    assert [word[4] for word in shared_child.page_words(path, 1)] == text.split()
+
+
+@pytest.mark.parametrize("rotation", [0, 90, 180, 270])
+def test_words_of_a_cropped_page_are_where_the_picture_shows_them(shared_child, pdf_file, rotation):
+    with pymupdf.open(stream=make_page([(200, 300, "Revenue")], rotation)) as doc:
+        page = doc[0]
+        page.set_cropbox(page.mediabox + (40, 60, -90, -30))
+        path = pdf_file(doc.tobytes())
+    [(x0, y0, x1, y1, word)] = shared_child.page_words(path, 1)
+    assert word == "Revenue"
+    assert shared_child.read_pages(path, 0, 1)[0].split() == ["Revenue"]
+    left, right, top, bottom = ink(shared_child.page_png(path, 1))
+    # the box has room above and below the letters, so only the sides are tight
+    assert [x0, x1] == pytest.approx([left, right], abs=0.01)
+    assert y0 - 0.005 <= top and bottom <= y1 + 0.005
+
+
+def test_upright_page_reads_as_the_library_reads_it(shared_child, pdf_file):
+    with pymupdf.open(stream=make_page(TABLE + [(72, 835, "below the crop")])) as doc:
+        page = doc[0]
+        page.set_cropbox(page.mediabox + (20, 30, -20, -40))
+        expected = page.get_text("text", sort=True)
+        path = pdf_file(doc.tobytes())
+    assert shared_child.read_pages(path, 0, 1) == [expected]
+
+
+def test_words_cut_by_the_page_edge_stay_on_the_page(shared_child, pdf_file):
+    corners = [(-5, 6, "Topleft"), (575, 845, "Bottomright")]
+    words = shared_child.page_words(pdf_file(make_page(corners)), 1)
+    assert len(words) == 2
+    assert all(0 <= value <= 1 for word in words for value in word[:4])

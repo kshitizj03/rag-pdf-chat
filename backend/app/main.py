@@ -14,6 +14,8 @@ from app.config import Settings, get_settings
 from app.db import migrate, open_pool
 from app.documents import router as documents_router
 from app.logs import describe, set_up_logging
+from app.pages import Pages
+from app.pages import router as pages_router
 from app.questions import router as questions_router
 from app.visitors import router as visitors_router
 
@@ -45,13 +47,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def lifespan(app: FastAPI):
         async with pool:
             await migrate(pool)
-            yield
+            app.state.pages = Pages(settings.pdf_timeout_seconds)
+            try:
+                yield
+            finally:
+                await app.state.pages.close()
 
     app = FastAPI(lifespan=lifespan)
     app.state.pool = pool
     app.state.settings = settings
     app.include_router(visitors_router)
     app.include_router(documents_router)
+    app.include_router(pages_router)
     app.include_router(questions_router)
 
     @app.exception_handler(HTTPException)

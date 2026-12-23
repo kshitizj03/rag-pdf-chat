@@ -697,3 +697,30 @@ def test_random_pieces_change_nothing():
             == expected
         )
         assert expected[-1]["type"] == "done"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Net income 1,577\nNet income 310",
+        "Net income 1,577\nTaxes 42\nNet income 310",
+        # too far apart for the first search, so only the second one finds anything
+        "Net income 1,577\na\nb\nc\nNet income\nd\ne\n310",
+    ],
+    ids=["next row", "one row between", "without a line limit"],
+)
+def test_the_label_nearest_to_the_figure_is_taken(text):
+    from app.citations import locate
+
+    pieces = ["Net income", "310"]
+
+    spans = locate(pieces, text) or locate(pieces, text, max_skipped_lines=None)
+
+    assert [text[a:b] for a, b in spans] == pieces
+    assert spans[0][0] == text.rindex("Net income")
+
+
+def test_of_equally_close_places_the_first_is_taken():
+    from app.citations import locate
+
+    assert locate(["Net income", "310"], "Net income 310\nNet income 310") == [(0, 10), (11, 14)]
