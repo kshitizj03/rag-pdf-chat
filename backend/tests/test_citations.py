@@ -197,7 +197,10 @@ def flagged(answer, question="", **options):
         (f"It was 4.8% [= 1,577 / 32,765] {SALES} {CAPEX}.", "1,577 / 32,765"),
         (f"Sales {SALES}. Capex {CAPEX}. That is 4.8% [= 1,577 / 32,765].", "1,577 / 32,765"),
         (f"The rest was $31.2 billion {SALES} {CAPEX} [= 32,765 − 1,577].", "32,765 − 1,577"),
-        (f"It fell by $31,188 {SALES} {CAPEX} [= -(32,765) + 1,577].", "-(32,765) + 1,577"),
+        (
+            f"It fell by $31,188 {SALES} {CAPEX} [= -(32,765) + 1,577].",
+            "-(32,765) + 1,577 = -31,188",
+        ),
         (f"It was 4.8% {SALES} {CAPEX} [= $1,577 / $32,765 * 100].", "$1,577 / $32,765 * 100"),
         (f"It was 4.8% {SALES} {CAPEX} [$ 1,577 / $32,765].", "$ 1,577 / $32,765"),
         (
@@ -368,7 +371,11 @@ def test_sum_with_another_result_than_stated():
         ("$5 billion", []),
         ("$5 million", ["5"]),  # the quote says billion
         ("$2 billion", []),  # 1,577 in millions
-        ("Item 1B, Rule 10b-5, Rule 12B-2, Note 2b, 401k, 10k, 3m and 4T", []),
+        ("Rule 10b-5, Rule 12B-2 and Rule 13d-1", []),
+        ("Item 4B, Note 6b, 401k and 3T", ["4", "6", "401", "3"]),
+        ("99M users and 50K", ["99", "50"]),
+        ("98M-99M users", ["98", "99"]),
+        ("8,709M or 9B", []),
         ("99bn, 98mn, 97mm, 96x and 95bp", ["99", "98", "97", "96", "95"]),
         ("9.9x", ["9.9"]),
         ("9x", ["9"]),
@@ -729,6 +736,10 @@ ROW_OF_DOLLARS = "$ 0 " * 400
         ('[1 "' + "0 ... " * 9 + 'x"]') * 60,
         '[1 "0"] [= 0 + 0] ' * 220,
         '[1 "0"] ' + "[0 + 0 + 365 + 1] " * 500,
+        '[1 "[“0”] ' * 400,
+        '[1 "[“0”]' + "[“0”]" * 700,
+        '[1 "[“0”]' + '"[“]' * 900,
+        "10b-" * 1000,
         "\n" * 4000,
         "Inc. A " * 570,
         "December 31 " * 330,
@@ -835,6 +846,156 @@ def test_marker_that_is_never_closed_swallows_no_more(rest):
     events = check(f'Yes [1 "label [“net”]{rest}', passages=[passage])
     shown = re.sub(r" \[(?:1 \"[^\]]*\"?|= 1 \+ 1)\]", "", rest)
     assert "".join(fields(events, "token", "text")) == f"Yes{shown}"
+
+
+EIGHT_AND_THREE = ["Opening balance 8. Closing balance 3."]
+BALANCES = '[1 "Opening balance 8"] [1 "Closing balance 3"]'
+
+
+@pytest.mark.parametrize(
+    "expression, shown",
+    [
+        ("3 - 8 = 5", []),
+        ("8 - 3 = -5", []),
+        ("3 - 8 = -5", ["3 - 8 = -5"]),
+        ("3 - 8 = −5", ["3 - 8 = −5"]),
+        ("8 - 3 = 5", ["8 - 3 = 5"]),
+        ("3 - 8", ["3 - 8 = -5"]),
+        ("8 - 3", ["8 - 3"]),
+    ],
+)
+def test_a_sum_keeps_its_sign(expression, shown):
+    events = check(f"It changed by 5 {BALANCES} [= {expression}].", passages=EIGHT_AND_THREE)
+    assert fields(events, "sum", "expression") == shown
+    assert fields(events, "sentence", "numbers") == [[] if shown else ["5"]]
+
+
+@pytest.mark.parametrize(
+    "claim, expression, result",
+    [
+        ("$31,188", "1,577 - 32,765", "-31,188"),
+        ("$31,188 million", "$1,577 million - $32,765 million", "-$31,188 million"),
+        ("95.2%", "1,577 / 32,765 - 1", "-0.9519"),
+        ("95.2%", "(1,577 - 32,765) / 32,765 * 100", "-95.1869"),
+    ],
+)
+def test_a_negative_result_is_shown(claim, expression, result):
+    events = check(f"It fell by {claim} {SALES} {CAPEX} [= {expression}].")
+    assert fields(events, "sum", "expression") == [f"{expression} = {result}"]
+    assert fields(events, "sentence", "numbers") == [[]]
+
+
+def test_a_negative_result_in_percent_is_shown():
+    passage = "Margins were 60.3 and 59.3 percent"
+    events = check(f'It fell 1.0 points [1 "{passage}"] [= 59.3% - 60.3%].', passages=[passage])
+    assert fields(events, "sum", "expression") == ["59.3% - 60.3% = -1%"]
+
+
+@pytest.mark.parametrize(
+    "passage, claim, expression, accepted",
+    [
+        ("$3 million and $4 billion", "$7 billion", "3 + 4", False),
+        ("$3 million and $4 billion", "7", "3 + 4", False),
+        ("$3 million and 4", "$7 million", "3 + 4", False),
+        ("$2 million and $100 billion", "102", "2 + 100", False),
+        ("$3 million and $4 billion or 4", "$7 million", "3 + 4", False),
+        ("$3 million and $4 million or 4", "$7 million", "3 + 4", True),
+        ("$3 million and $4 million", "$7 billion", "3 + 4", False),
+        ("3 and 4", "$7 billion", "3 + 4", True),
+        ("2021 and 2018", "3 years", "2021 - 2018", True),
+        ("2021 and (in millions) 3", "2024", "2021 + 3", True),
+        ("5 people and 22 employees", "27", "5 + 22", True),
+        ("5 people and 22 employees", "$27 billion", "5 + 22", False),
+        ("5 people and 22 employees", "$27 billion", "$5 billion + $22 billion", False),
+        ("(in millions) 3 and 4", "$7 million", "3 + 4", True),
+        ("(in millions) 3 and 4", "$7 billion", "3 + 4", False),
+        ("(in millions) 3 and 4", "$7 billion", "3 billion + 4 billion", False),
+        ("(in millions) 3 and $4 million", "$7 million", "3 + 4", True),
+        ("(in millions) 3 and $4 billion", "7", "3 + 4", False),
+        ("(in millions) 300 and 20 people", "$15 million", "300 / 20", True),
+        ("$300 million and 22.0 percent", "66", "300 * 22.0 / 100", True),
+        ("$300 million and 22.0 percent", "$66 million", "300 * 22.0%", True),
+        ("$300 million and 22 employees", "$66 million", "300 * 22%", False),
+        ("60.3% and 59.3%", "$1.0 billion", "60.3 - 59.3", False),
+        ("8", "16", "8 + 8", False),
+        ("8 then 8", "16", "8 + 8", True),
+        ("626M and 110M", "516 million", "626M - 110M", True),
+    ],
+)
+def test_units_and_places_of_a_sum(passage, claim, expression, accepted):
+    events = check(f'It was {claim} [1 "{passage}"] [= {expression}].', passages=[passage])
+    assert bool(fields(events, "sum", "expression")) == accepted
+
+
+def test_one_number_quoted_twice_from_one_place():
+    options = {"passages": ["Opening balance 8", "Closing balance 8"]}
+    first, second = '[1 "Opening balance 8"]', '[2 "Closing balance 8"]'
+    assert flagged(f"It was 16 {first} {first} [= 8 + 8].", **options) == ["16"]
+    assert flagged(f"It was 16 {first} {second} [= 8 + 8].", **options) == []
+
+
+def test_growth_uses_one_number_twice():
+    answer = f'It rose 14.9% {CAPEX} [2 "$1,373"] [= (1,577 - 1,373) / 1,373].'
+    assert fields(check(answer), "sum", "expression") == ["(1,577 - 1,373) / 1,373"]
+
+
+@pytest.mark.parametrize(
+    "claim, quote, passage, expected",
+    [
+        # a number that counts something
+        ("$5 billion", "We employ 5 people", None, ["5"]),
+        ("$5", "We employ 5 people", None, ["5"]),
+        ("5 people", "We employ 5 people", None, []),
+        ("22%", "There were 22 employees", None, ["22"]),
+        ("22%", "There were 22", "There were 22 employees", ["22"]),
+        ("22%", "There were 22", "There were 22\nemployees", ["22"]),
+        ("94 thousand people", "employed 93,516 people", None, []),
+        ("$5 billion and 5%", "Sales 5", None, []),
+        ("$5 billion and 5%", "Sales were 5 in 2018", None, []),
+        ("$5 billion", "Sales were 5 bn", None, []),
+        ("$5 billion", "Sales were 5 billion euros", None, []),
+        # a percentage
+        ("22 employees", "The margin was 22%", None, ["22"]),
+        ("22 percent", "The margin was 22%", None, []),
+        # the passage's own unit
+        ("$8.7 billion", "Assets 8,709", "(in millions) Assets 8,709", []),
+        ("$8.7 million", "Assets 8,709", "(in millions) Assets 8,709", ["8.7"]),
+        ("$8.7 million", "Assets 8,709", "(Millions)\nAssets 8,709", ["8.7"]),
+        ("$8.7 billion", "Assets 8,709", "$ in thousands\nAssets 8,709", ["8.7"]),
+        ("$8.7 million", "Assets 8,709", "$ in thousands\nAssets 8,709", []),
+        ("$8.7 billion", "Assets 8,709", "(₹ crore) (Millions of dollars) Assets 8,709", []),
+        ("$8.7 trillion", "Assets 8,709", "(in millions) (in billions) Assets 8,709", []),
+        ("$8.7 million", "Assets 8,709", "(in millions) (in billions) Assets 8,709", ["8.7"]),
+        ("$8.7 million", "Assets 8,709", "Used in millions of homes. Assets 8,709", []),
+        ("$8,709", "Assets 8,709", "(in millions) Assets 8,709", []),
+        ("$8.7 million", "Assets 8,709", None, []),
+        # letters after a number
+        ("626M and 626 million parameters", "a total of 626M trainable", None, []),
+        ("99M", "It fell", "It fell. The 99M label", []),
+        ("$99 million", "The 99M label", None, []),
+    ],
+)
+def test_what_a_quoted_number_supports(claim, quote, passage, expected):
+    answer = f'It was {claim} [1 "{quote}"].'
+    assert flagged(answer, passages=[passage or quote]) == expected
+
+
+def test_names_with_a_letter():
+    answer = f"It names 3M, 10-K, 401k and Item 1B {SALES}."
+    assert flagged(answer) == ["401", "1"]
+    assert flagged(answer, "What do Item 1B and the 401k plan say?") == []
+    assert flagged(answer, passages=[*PASSAGES, "Item 1B. The 401k plan"]) == []
+    # the name of a company in the question isn't three million
+    assert flagged('It was $3 million [1 "3M Company"].', "3M?", passages=["3M Company"]) == ["3"]
+
+
+def test_days_of_a_month():
+    options = {"passages": ["It closed July 19.", "It rose."]}
+    assert flagged('It closed July 19 [2 "It rose"].', **options) == ["19"]
+    assert flagged('It closed July 19 [1 "It closed"].', **options) == []
+    assert flagged('Yes [1 "It closed"]. It was July 19.', **options) == []
+    assert flagged('It closed July 19 [1 "It opened"].', **options) == ["19"]
+    assert flagged("It closed July 19.", "What closed on 19 July?", **options) == []
 
 
 def test_lower_case_starts_a_sentence():

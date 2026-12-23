@@ -179,9 +179,9 @@ def _move_later(chain, found, lines, max_skipped_lines) -> None:
 
 DIGITS = r"(?>[0-9]{1,3}(?:,[0-9]{2,3})*,[0-9]{3}(?![0-9])|[0-9]+)(?:\.[0-9]++)?+"
 NUMBER = re.compile(
-    r"(?P<name>[^\W\d_][-\u2010\u2011]?)?(?P<currency>[$€£₹]\s*+)?(?<![0-9])(?<![0-9]\.)"
+    r"(?P<name>[^\W\d_](?<![0-9][KMTkmt])[-\u2010\u2011]?)?(?P<currency>[$€£₹]\s*+)?(?<![0-9])(?<![0-9]\.)"
     rf"(?P<digits>{DIGITS})"
-    r"(?=(?P<gap>\s*+)(?P<unit>%|[^\W\d_]++)?(?P<code>[-\u2010\u2011][A-Z])?)"
+    r"(?=(?P<gap>\s*+)(?P<unit>%|[^\W\d_]++)?(?P<code>[-\u2010\u2011](?:[A-Z]|[0-9]++(?![^\W_])))?)"
 )
 YEAR = re.compile(r"(?:19|20)[0-9]{2}")
 SCALES = {"thousand": 3, "lakh": 5, "million": 6, "crore": 7, "billion": 9, "trillion": 12}
@@ -189,6 +189,24 @@ SCALES = {"thousand": 3, "lakh": 5, "million": 6, "crore": 7, "billion": 9, "tri
 SHORT_SCALES = {"k": 3, "m": 6, "mm": 6, "mn": 6, "b": 9, "bn": 9, "t": 12}
 PERCENT = {"%", "percent", "percentage", "point", "points"}
 OTHER_UNITS = {"x", "bp", "bps"}
+# What may follow a number that counts nothing: "sales were 1,577 in 2018", but not "22 employees"
+NOT_COUNTED = {
+    *(*SCALES, *SHORT_SCALES, *PERCENT, *OTHER_UNITS, "basis"),
+    *("dollars", "euros", "pounds", "rupees", "yen", "cents"),
+    *(
+        "a about above after an and are as at be been before below between but by can "
+        "compared declined decreased down due during each for from had has have higher in "
+        "increased is less lower may more nor of on or per primarily respectively since than "
+        "that the through to under until up versus via vs was were when where which while who "
+        "will with without would"
+    ).split(),
+}
+# "(in millions)", "(Millions)" or "$ in thousands", but not "in millions of homes"
+DECLARED_UNIT = re.compile(
+    rf"(?:\bin\s|\(|[$€£₹]|\bRs\.?)\s*+(?P<unit>{'|'.join(SCALES)})s?\b(?!-)"
+    r"(?!\s+of\s+(?!(?:U\.?S\.?\s+)?(?:dollars|euros|pounds|rupees|yen)\b))",
+    re.IGNORECASE,
+)
 SHARES_UNIT = re.compile(rf"[\s,]*(?:,|to|and|[{DASHES}-])\s*")
 NOT_PERCENT = re.compile(rf"\s*,|\s+[{DASHES}-]")
 MONTHS = "Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec"
@@ -206,6 +224,8 @@ class Number:
     currency: bool
     scale: int | None  # the power of ten of the word after it
     percent: bool
+    counts: bool  # what the word after it says: "22 employees"
+    name: str  # "99M", which may also be a name such as 3M
     start: int  # of the digits
     span: tuple[int, int]  # with currency sign and unit
 
@@ -214,7 +234,10 @@ class Number:
 class Source:
     value: Decimal
     scale: int | None = None
-    any_unit: bool = False  # may be in thousands, millions or billions without saying so
+    # without a scale: those it may be in without saying so, or None if nobody knows
+    units: frozenset[int] | None = frozenset()
+    percent: bool = False
+    counts: bool = False
     is_sum: bool = False
     percent_shift: int = 0  # 2 for a ratio, which is a percentage only after times 100
 
@@ -228,18 +251,24 @@ def _read_numbers(text: str) -> Iterator[Number]:
             scale = SHORT_SCALES.get(unit)
         percent = unit in PERCENT
         has_unit = scale is not None or percent
-        # 3M, Q4, 10-K and 10b-5 are names, but not FY2018, 99.9M or $3M
+        name = ""
+        # Q4, 10-K, 10b-5 and 32GB are names, 3M may be one, but not FY2018, 99.9M or $3M
         if digits.isdigit() and not m["currency"] and not YEAR.fullmatch(digits):
-            if m["name"] or (m["code"] and not word and not m["gap"]):
+            code = m["code"] and (unit == "b" if m["code"][1:].isdigit() else not word)
+            if m["name"] or (code and not m["gap"]):
                 continue
-            if attached and (unit in ("k", "m", "b", "t") or not (has_unit or unit in OTHER_UNITS)):
+            if attached and not (has_unit or unit in OTHER_UNITS):
                 continue
+            if attached and unit in ("k", "m", "b", "t"):
+                name = digits + word
         yield Number(
             digits,
             Decimal(digits.replace(",", "")),
             bool(m["currency"]),
             scale,
             percent,
+            word.islower() and unit not in NOT_COUNTED and not m["currency"],
+            name,
             m.start("digits"),
             (
                 m.start("currency" if m["currency"] else "digits"),
@@ -256,6 +285,7 @@ def _numbers(text: str) -> list[Number]:
         if (
             this.scale is None
             and not this.percent
+            and not following.name
             and not YEAR.fullmatch(this.text)
             and (this.currency or not following.currency)
             and SHARES_UNIT.fullmatch(text, this.span[1], following.span[0])
@@ -274,23 +304,41 @@ def _dates(text: str) -> Iterator[tuple[int, tuple[str, int]]]:
         yield m.start(group), (m["month"] or m["month_last"], int(m[group]))
 
 
+def _source(number: Number, units: frozenset[int] | None = frozenset()) -> Source:
+    if number.scale is not None or number.percent or YEAR.fullmatch(number.text):
+        units = frozenset()
+    elif number.counts:
+        units = frozenset({0})
+    return Source(number.value, number.scale, units, number.percent, number.counts)
+
+
+@lru_cache(maxsize=16)
+def _read_passage(text: str) -> list[tuple[Number, Source]]:
+    units = frozenset(SCALES[m["unit"].casefold()] for m in DECLARED_UNIT.finditer(text)) or None
+    return [(number, _source(number, units)) for number in _numbers(text)]
+
+
 def _supports(source: Source, number: Number) -> bool:
     """Whether the number is the source's, rounded to the decimals it is written with."""
+    if source.percent and not number.percent:
+        return False
+    if source.counts and (number.percent or number.currency):
+        return False
+    value = abs(source.value)  # "it fell by 5"
     decimals = len(number.text.partition(".")[2])
     if number.scale is None:
         if not (decimals or number.percent or source.is_sum):
-            return source.value == number.value  # "9 cases" isn't the 8.89 of another quote
+            return value == number.value  # "9 cases" isn't the 8.89 of another quote
         shifts = [source.percent_shift if number.percent else 0]
     elif source.scale is not None:
         shifts = [source.scale - number.scale]
-    elif source.any_unit:
+    elif source.units is None:
         shifts = [0, *(unit - number.scale for unit in (0, 3, 6, 9))]
     else:
-        return False
+        shifts = [unit - number.scale for unit in source.units]
     half = Decimal(5).scaleb(-decimals - 1)
     return any(
-        abs((source.value.scaleb(shift) if shift else source.value) - number.value) <= half
-        for shift in shifts
+        abs((value.scaleb(shift) if shift else value) - number.value) <= half for shift in shifts
     )
 
 
@@ -301,11 +349,32 @@ OPERATORS = {
     ast.Div: operator.truediv,
 }
 CONSTANTS = {Decimal(n) for n in (1, 2, 100, 365)}  # for percentages, averages and days
+# for each value the places it is quoted from
+Quoted = dict[Decimal, dict[object, Source]]
 
 
-def _calculate(expression: str, quoted: dict[Decimal, set[int | None]]) -> Source | None:
-    """The result of a sum of at least two quoted numbers, or None. `quoted` has the scales
-    each number is quoted with."""
+def _common_units(terms: list[list[Source]]) -> tuple[bool, frozenset[int] | None]:
+    """The units that numbers without one may share, and whether the quotes say so.
+    An empty set if there is none, None if nobody knows."""
+    known = [
+        frozenset().union(*(q.units or () if q.scale is None else (q.scale,) for q in quotes))
+        for quotes in terms
+    ]
+    if common := frozenset.intersection(*known):
+        return True, common
+    # a count, a year or a ratio says nothing about the unit of the others
+    bare = [
+        [None if q.counts else q.units or None for q in quotes if q.scale is None]
+        for quotes in terms
+    ]
+    if not all(bare):
+        return False, frozenset()
+    declared = [frozenset().union(*units) for units in bare if None not in units]
+    return False, frozenset.intersection(*declared) if declared else None
+
+
+def _calculate(expression: str, quoted: Quoted) -> tuple[Source, str] | None:
+    """The result of a sum of at least two quoted numbers and the sum to show, or None."""
     if len(expression) > MAX_SUM:
         return None
     plain = "".join(SAME.get(c, c) for c in expression).replace("×", "*").replace("÷", "/")
@@ -313,20 +382,39 @@ def _calculate(expression: str, quoted: dict[Decimal, set[int | None]]) -> Sourc
 
     numbers = list(_read_numbers(plain))
     terms = [n for n in numbers if n.scale is not None or n.value not in CONSTANTS]
-    units = {n.scale for n in terms} or {None}
-    if len(units) != 1 or sum(n.value in quoted for n in numbers) < 2:
+    if len({n.value for n in terms}) < 2:  # then a quoted 100 isn't a constant
+        terms = [n for n in numbers if n in terms or n.value in quoted]
+    quotes = [list(quoted.get(n.value, {}).values()) for n in terms]
+    if len(terms) < 2 or not all(quotes):
         return None
-    (unit,) = units
-    quoted_units = set()
-    for n in terms:
-        scales = quoted.get(n.value, set())
-        if not (scales if unit is None else scales & {None, unit}):
+    if len({n.value for n in terms}) < 2 and len(quotes[0]) < 2:
+        return None  # one number, quoted from one place
+    for n, sources in zip(terms, quotes, strict=True):
+        if (n.scale is not None or n.percent or n.currency) and not any(
+            _supports(source, n) for source in sources
+        ):
             return None
-        quoted_units |= scales
-    if unit is None and len(quoted_units) == 1:
-        (unit,) = quoted_units
+
+    scales = {n.scale for n in terms}
+    if len(scales) != 1:
+        return None
+    amounts = [
+        [q for q in sources if not q.percent]
+        for n, sources in zip(terms, quotes, strict=True)
+        if not n.percent
+    ]
+    amounts = [sources for sources in amounts if sources]  # a percentage has no other unit
+    if scales != {None}:
+        known, units = True, frozenset(scales)
+    elif amounts:
+        known, units = _common_units(amounts)
+        if units == frozenset():
+            return None
+    else:
+        known, units = True, frozenset()
 
     # each number becomes its index, so that Python's parser can read the sum
+    written = plain
     for i, n in reversed(list(enumerate(numbers))):
         plain = f"{plain[: n.span[0]]} {i} {plain[n.span[1] :]}"
     plain = " ".join(plain.split())
@@ -346,12 +434,12 @@ def _calculate(expression: str, quoted: dict[Decimal, set[int | None]]) -> Sourc
 
     try:
         tree = ast.parse(plain, mode="eval").body
-        value = abs(result(tree))
+        value = result(tree)
     except (SyntaxError, ArithmeticError):
         return None
 
     in_percent = 100 in values
-    is_ratio = any(n.percent for n in numbers) or any(
+    is_ratio = any(
         isinstance(node, ast.BinOp)
         and isinstance(node.op, ast.Div)
         and not (isinstance(node.right, ast.Constant) and values[node.right.value] in CONSTANTS)
@@ -359,19 +447,29 @@ def _calculate(expression: str, quoted: dict[Decimal, set[int | None]]) -> Sourc
     )
     source = Source(
         value,
-        scale=None if in_percent or is_ratio else unit,
-        any_unit=not in_percent and unit is None,
+        units=frozenset() if in_percent or (is_ratio and known) else units,
         is_sum=True,
-        percent_shift=2 if is_ratio and not in_percent else 0,
+        percent_shift=2 if (is_ratio or any(n.percent for n in numbers)) and not in_percent else 0,
     )
     if equals:
         results = list(_read_numbers(stated))
         if len(results) != 1 or not _supports(source, results[0]):
             return None
         start, end = results[0].span
-        if stated[:start].strip() or not re.fullmatch(r"\s*[^\W\d_]*\s*", stated[end:]):
+        sign = stated[:start].strip()
+        if sign not in ("", "-") or (sign == "-") != (value < 0):
+            return None
+        if not re.fullmatch(r"\s*[^\W\d_]*\s*", stated[end:]):
             return None  # only a word such as "days" may follow
-    return source
+    elif value < 0:
+        # The sentence may say "fell by 5", so the sum shows the sign, with the unit of its numbers
+        example = next((n for n in terms if not n.percent), terms[0])
+        size = -value * 100 if example.percent and not is_ratio else -value
+        result = f"{size:,.{max(4, 3 - size.adjusted())}f}".rstrip("0").rstrip(".")
+        if not is_ratio:
+            result = written[slice(*example.span)].replace(example.text, result)
+        expression += f" = -{result}"
+    return source, expression
 
 
 CITATION = re.compile(r"\[\s*+([0-9]++)\s*+[,:]?\s*+[\"“”„](.*)", re.DOTALL)
@@ -413,13 +511,14 @@ class Checker:
             # the page number, whatever the title contains.
             title, _, heading = hit.header.rpartition(f" | page {hit.page}")
             context += [title, heading]
-        self.sources = {
-            Source(number.value, number.scale) for text in context for number in _numbers(text)
+        numbers = [number for text in context for number in _numbers(text)]
+        self.sources = {_source(number) for number in numbers if not number.name}
+        self.context_names = {number.name for number in numbers} - {""}
+        self.names = self.context_names | {
+            number.name for hit in hits for number, _ in _read_passage(hit.text) if number.name
         }
-        self.dates = {
-            date for text in [*context, *(hit.text for hit in hits)] for _, date in _dates(text)
-        }
-        self.quoted: dict[Decimal, set[int | None]] = {}
+        self.dates = {date for text in context for _, date in _dates(text)}
+        self.quoted: Quoted = {}
         self.cited_passages: set[int] = set()
         self.citation_numbers: dict[tuple, int] = {}
         self.events: list[dict] = []
@@ -531,32 +630,26 @@ class Checker:
         for c in marker[end:]:
             self._take(c)
 
-    def _end_marker_early(self) -> None:
-        marker, end = self.marker, self.possible_end
-        self.marker, self.possible_end = "", 0
-        self.space_before_marker += self.space or " "
-        self.space = ""
-        self._cite(CITATION.match(marker[:end]))
-        for c in marker[end:]:
-            self._take(c)
-
     def _cite(self, citation: re.Match) -> None:
         passage = int(citation[1])
         pieces = split_quote(re.split('["“”][^"“”]*$', citation[2])[0])
         hit = self.hits[passage - 1] if 0 < passage <= len(self.hits) else None
-        found = hit is not None and locate(pieces, hit.text) is not None
+        spans = locate(pieces, hit.text) if hit else None
+        found = spans is not None
         if found:
-            numbers = [number for piece in pieces for number in _numbers(piece)]
-            self._quote(numbers)
-            self.sources.update(
-                Source(n.value, n.scale, any_unit=not (n.percent or YEAR.fullmatch(n.text)))
-                for n in numbers
-            )
+            # read in the passage, where the words around a number say what it is
+            for number, source in _read_passage(hit.text):
+                if number.name not in self.context_names and any(
+                    start <= number.start < end for start, end in spans
+                ):
+                    self.sources.add(source)
+                    self.quoted.setdefault(number.value, {})[passage, number.start] = source
             # a table's years stand in its header, not in the quote
             if passage not in self.cited_passages:
                 self.cited_passages.add(passage)
-                years = [n for n in _numbers(hit.text) if YEAR.fullmatch(n.text)]
+                years = [n for n, _ in _read_passage(hit.text) if YEAR.fullmatch(n.text)]
                 self.sources.update(Source(n.value) for n in years)
+                self.dates.update(date for _, date in _dates(hit.text))
         key = (passage, *(_plain(piece)[0] for piece in pieces))
         self.has_source = True
         self.events.append(
@@ -571,32 +664,30 @@ class Checker:
             }
         )
 
-    def _quote(self, numbers: list[Number]) -> None:
-        for number in numbers:
-            self.quoted.setdefault(number.value, set()).add(number.scale)
-
     def _check_sum(self, expression: str) -> bool:
         """Accept a sum of quoted numbers if the sentence states its result."""
         if self.sums_tried == MAX_SUMS:
             return False
-        source = _calculate(expression, self.quoted)
-        if source is None:
+        checked = _calculate(expression, self.quoted)
+        if checked is None:
             return False
+        source, shown = checked
         self.sums_tried += 1
         results = [n for n in self._stated() if _supports(source, n)]
         if not results:
             return False
         self.sources.add(source)
-        self._quote(results)  # another sum may use them
+        for number in results:  # another sum may use them
+            self.quoted.setdefault(number.value, {})[expression] = _source(number, source.units)
         self.has_source = True
-        self.events.append({"type": "sum", "expression": expression})
+        self.events.append({"type": "sum", "expression": shown})
         return True
 
     def _stated(self) -> list[Number]:
         """The numbers of the sentence so far that need a source."""
         text = PASSAGE_NUMBERS.sub(" ", LIST_NUMBER.sub(" ", self.sentence))
         days = {position for position, date in _dates(text) if date in self.dates}
-        return [number for number in _numbers(text) if number.start not in days]
+        return [n for n in _numbers(text) if n.start not in days and n.name not in self.names]
 
     def _show(self, c: str) -> None:
         if self._starts_sentence(c):
