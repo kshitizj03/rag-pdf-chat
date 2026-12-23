@@ -709,6 +709,7 @@ def test_one_sentence(text):
         "It was 3.5. It fell",
         "No. It fell",
         "**It rose.** It fell",
+        "It didn't. It fell",
     ],
 )
 def test_two_sentences(text):
@@ -724,6 +725,8 @@ def test_two_sentences(text):
         "The documents don't say whether John Flannery is still the CEO.",
         "The documents don't say whether the case is still pending.",
         "The documents don't say whether the fine has been paid yet.",
+        "The documents don't say whether a dividend was paid yet this year.",
+        "The documents don't say whether the plant is still there.",
     ],
 )
 def test_declined(text):
@@ -955,6 +958,14 @@ def test_a_result_is_used_again(result, sales, second, accepted):
     assert sums == ["6,439 - 1,577", *([second] if accepted else [])]
 
 
+def test_a_guessed_unit_stays_a_guess():
+    passage = "Operations 6,439 Spending 1,577 Sales 32,765"
+    first = 'FCF was $4,862 million [1 "Operations 6,439 Spending 1,577"] [= 6,439 - 1,577], '
+    second = 'with sales $37,627 {} [1 "Sales 32,765"] [= 4,862 + 32,765].'
+    assert flagged(first + second.format("million"), passages=[passage]) == []
+    assert flagged(first + second.format("billion"), passages=[passage]) == ["37,627"]
+
+
 @pytest.mark.parametrize(
     "passage, claim, expression, accepted",
     [
@@ -1020,6 +1031,7 @@ def test_growth_uses_one_number_twice():
         ("$5 billion", "Sales were 5 billion euros", None, []),
         # a percentage
         ("22 employees", "The margin was 22%", None, ["22"]),
+        ("22 employees", "The margin was 22.0 percent", None, ["22"]),
         ("22 percent", "The margin was 22%", None, []),
         ("22-percent margin", "The margin was 22%", None, []),
         ("23-percent margin", "The margin was 22%", None, ["23"]),

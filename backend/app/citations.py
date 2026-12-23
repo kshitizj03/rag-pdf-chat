@@ -330,7 +330,7 @@ def _supports(source: Source, number: Number) -> bool:
     if source.percent and not number.percent:
         # "from 24.1 in 2017 to 22.4 percent", but not 22 employees
         bare = number.scale is None and not number.currency
-        return bare and _has_decimals(source.value) and source.value == number.value
+        return bare and _has_decimals(number.value) and source.value == number.value
     if source.counts and (number.currency or (number.percent and not _has_decimals(source.value))):
         return False
     value = abs(source.value)  # "it fell by 5"
@@ -373,7 +373,11 @@ def _common_units(terms: list[list[Source]]) -> tuple[bool, frozenset[int] | Non
         return True, common
     # a count, a year or a ratio says nothing about the unit of the others
     bare = [
-        [None if q.counts else q.units or None for q in quotes if q.scale is None or q.guessed]
+        [
+            None if q.counts else frozenset({q.scale}) if q.guessed else q.units or None
+            for q in quotes
+            if q.scale is None or q.guessed
+        ]
         for quotes in terms
     ]
     if not all(bare):
@@ -458,6 +462,7 @@ def _calculate(expression: str, quoted: Quoted) -> tuple[Source, str] | None:
         value,
         units=frozenset() if in_percent or (is_ratio and known) else units,
         is_sum=True,
+        guessed=any(q.guessed for sources in amounts for q in sources),
         percent_shift=2 if (is_ratio or any(n.percent for n in numbers)) and not in_percent else 0,
     )
     if equals:
@@ -490,7 +495,7 @@ OPERATOR = re.compile(rf"[+*/×÷{DASHES}-]")
 
 CLOSING = "\"'”’)]*_"
 SENTENCE_END = re.compile(rf"[.!?][{re.escape(CLOSING)}]*$")
-WORD_START = r"(?:^|[\s(\[\"'“‘*_])"
+WORD_START = r"(?:^|[\s(\[\"“*_])"
 # ponytail: "He joined Acme Inc. The company grew" stays one sentence, which only makes the
 # "no source" mark miss the first half. Look at the next word if that matters.
 ABBREVIATION = re.compile(
@@ -507,7 +512,7 @@ YES_OR_NO = re.compile(r"\W*(?:yes|no)\W*", re.IGNORECASE)
 DECLINED = re.compile(
     r"\W*the documents do(?:n't| not) say\b"
     r"(?:(?!\b(?:but|however|although|though"
-    r"|(?:yet|still)\s+(?:it|he|she|they|we|there|this|that))\b)[^,;:])*",
+    r"|(?:yet|still)\s+(?:it|he|she|they|we))\b)[^,;:])*",
     re.IGNORECASE,
 )
 
@@ -692,7 +697,8 @@ class Checker:
         self.sources.add(source)
         for number in results:  # another sum may use them
             result = _source(number, source.units)
-            if source.units is None and _supports(source, replace(number, scale=None)):
+            unsure = source.units is None or source.guessed
+            if unsure and _supports(source, replace(number, scale=None)):
                 result = replace(result, guessed=True)
             self.quoted.setdefault(number.value, {})[expression] = result
         self.has_source = True
