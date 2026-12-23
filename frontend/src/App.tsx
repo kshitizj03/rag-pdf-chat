@@ -12,17 +12,17 @@ export function App() {
   const [asked, setAsked] = useState<Asked[]>([]);
   const [opened, setOpened] = useState<Opened | null>(null);
   const chat = useRef<HTMLElement>(null);
-  const filings = useRef<HTMLElement>(null);
-  const filingsButton = useRef<HTMLButtonElement>(null);
+  const documentsPanel = useRef<HTMLElement>(null);
+  const documentsButton = useRef<HTMLButtonElement>(null);
 
-  // Until there is a filing, the list is the way in. Later it is at the side or in a drawer, also
-  // when the last filing is gone: the question and the answers have to stay.
+  // Until there is a document, the list is the way in. Later it is at the side or in a drawer, also
+  // when the last document is gone: the question and the answers have to stay.
   const [start, setStart] = useState(true);
   if (start && documents?.length) setStart(false);
   useEffect(() => {
     // the first upload has just closed the drawer around its button
-    if (!start && !wide && filings.current?.contains(document.activeElement)) {
-      filingsButton.current?.focus();
+    if (!start && !wide && documentsPanel.current?.contains(document.activeElement)) {
+      documentsButton.current?.focus();
     }
   }, [start, wide]);
 
@@ -58,11 +58,11 @@ export function App() {
         {!start && (
           <button
             type="button"
-            ref={filingsButton}
-            popoverTarget="filings-panel"
+            ref={documentsButton}
+            popoverTarget="documents-panel"
             className="button-quiet wide:hidden"
           >
-            Filings
+            Documents
           </button>
         )}
       </header>
@@ -72,25 +72,25 @@ export function App() {
             Ask a filing, then check the answer on its page
           </h2>
           <p className="mt-5 max-w-[36rem] text-lg text-pretty text-soft">
-            Upload an annual report or another company filing and ask about it. Every quote in the
+            Upload an annual report, or any PDF with text, and ask about it. Every quote in the
             answer is looked up in the PDF, and opens the page with its words highlighted.
           </p>
         </main>
       )}
       <aside
-        ref={filings}
-        id="filings-panel"
-        aria-label="Filings"
+        ref={documentsPanel}
+        id="documents-panel"
+        aria-label="Documents"
         // a closed drawer stays mounted, because it asks for the progress and takes dropped files
         popover={start || wide ? undefined : "auto"}
-        className="filings"
+        className="documents"
         onToggle={(event) => setDrawer(event.newState === "open")}
         onBlur={({ currentTarget, relatedTarget }) => {
           // Tab would go on behind the drawer. A click on its button closes it anyway.
           if (
             drawer &&
             relatedTarget &&
-            relatedTarget !== filingsButton.current &&
+            relatedTarget !== documentsButton.current &&
             !currentTarget.contains(relatedTarget)
           ) {
             currentTarget.hidePopover();
@@ -108,7 +108,7 @@ export function App() {
         {!start && (
           <button
             type="button"
-            popoverTarget="filings-panel"
+            popoverTarget="documents-panel"
             popoverTargetAction="hide"
             className="button-quiet mt-6 wide:hidden"
           >

@@ -54,7 +54,7 @@ export function Source({ opened, wide, onClose, onPlace }: Props) {
     };
 
     // The browser keeps an image for a day. Without a request for the boxes, only the server's
-    // answer to this one tells that the filing is gone.
+    // answer to this one tells that the document is gone.
     pageImage(document_id, page, { signal, cache: found ? "default" : "no-cache" }).then(
       (image) => {
         if (signal.aborted) return URL.revokeObjectURL(image);

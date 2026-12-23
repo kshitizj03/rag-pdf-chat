@@ -1,10 +1,10 @@
 @import "tailwindcss";
 
 /*
- * An auditor's desk. The filing is a white sheet on a dark blotter and the brightest thing on the
+ * An auditor's desk. The document is a white sheet on a dark blotter and the brightest thing on the
  * screen. Everything around it has the pale green of columnar paper. Marker yellow means "the
- * filing's own words, checked": on the numbers in an answer and on the page. Red pencil marks what
- * couldn't be checked. The serif is only for words that come from a filing.
+ * document's own words, checked": on the numbers in an answer and on the page. Red pencil marks what
+ * couldn't be checked. The serif is only for words that come from a document.
  */
 @theme {
   --breakpoint-wide: 1100px;
@@ -50,11 +50,11 @@
   .screen-start {
     height: auto;
     min-height: 100dvh;
-    grid-template: "title" auto "chat" auto "filings" 1fr / minmax(0, 1fr);
+    grid-template: "title" auto "chat" auto "documents" 1fr / minmax(0, 1fr);
   }
 
-  .filings {
-    grid-area: filings;
+  .documents {
+    grid-area: documents;
     @apply bg-pad p-4;
 
     &[popover] {
@@ -74,7 +74,7 @@
   }
 
   /* the headline above it says enough */
-  .screen-start #filings {
+  .screen-start #documents {
     @apply sr-only;
   }
 
@@ -112,7 +112,7 @@
     .screen {
       grid-template:
         "title chat source" auto
-        "filings chat source" minmax(0, 1fr) / 17rem minmax(20rem, 1fr) minmax(0, 46%);
+        "documents chat source" minmax(0, 1fr) / 17rem minmax(20rem, 1fr) minmax(0, 46%);
       background: linear-gradient(var(--color-pad)) 0 0 / 17rem 100% no-repeat;
     }
 
@@ -121,17 +121,17 @@
       grid-template:
         "title source" auto
         "chat source" auto
-        "filings source" minmax(0, 1fr) / minmax(0, 1fr) minmax(0, 46%);
+        "documents source" minmax(0, 1fr) / minmax(0, 1fr) minmax(0, 46%);
       background: none;
     }
 
-    .filings {
+    .documents {
       overflow-y: auto;
       @apply px-6;
     }
   }
 
-  .screen-start .filings {
+  .screen-start .documents {
     background: none;
   }
 

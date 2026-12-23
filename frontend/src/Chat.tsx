@@ -34,7 +34,7 @@ type Props = Citing & {
   unticked: ReadonlySet<string>;
   asked: Asked[];
   onAsked: Dispatch<SetStateAction<Asked[]>>;
-  /** A filing in the list doesn't exist any more. */
+  /** A document in the list doesn't exist any more. */
   onGone: () => void;
   /** A complete answer, unless the reader has opened or closed a source while it ran. */
   onAnswered: (firstFound: Citation) => void;
@@ -103,7 +103,7 @@ export function Chat(props: Props) {
       onAsked(asked);
       setDraft((draft) => draft || question);
       if (error instanceof ApiError && error.status === 404) {
-        setError("A ticked filing is no longer available. Ask again to search the others.");
+        setError("A ticked document is no longer available. Ask again to search the others.");
         onGone();
       } else {
         setError(describe(error));
@@ -132,7 +132,7 @@ export function Chat(props: Props) {
                 `${reading.filename} is being read: ${progress(reading)}.`
               ) : (
                 <>
-                  Ask about the ticked filings. A number like{" "}
+                  Ask about the ticked documents. A number like{" "}
                   <span className="cite cursor-default">1</span> in the answer opens the page it
                   came from.
                 </>
@@ -209,17 +209,17 @@ export function Chat(props: Props) {
 const showFromTop = (article: HTMLElement | null) => article?.scrollIntoView();
 
 function whatIsSearched(documents: Document[], searched: number): string {
-  if (searched) return `Searches ${searched} ${searched === 1 ? "filing" : "filings"}.`;
-  if (documents.some(({ status }) => status === "ready")) return "Tick a filing to search it.";
+  if (searched) return `Searches ${searched} ${searched === 1 ? "document" : "documents"}.`;
+  if (documents.some(({ status }) => status === "ready")) return "Tick a document to search it.";
   return documents.every(({ status }) => status === "failed")
-    ? "There is no filing to search. Upload a PDF first."
-    : "You can ask as soon as a filing has been read.";
+    ? "There is no document to search. Upload a PDF first."
+    : "You can ask as soon as a document has been read.";
 }
 
 /** What is announced beside the sentences. An error is an alert of its own. */
 function statusOf(answer: Answer): string {
   if (answer.state === "streaming") {
-    return answer.sentences.length ? "" : "Searching the filings.";
+    return answer.sentences.length ? "" : "Searching the documents.";
   }
   return [
     answer.state === "stopped" && "Stopped.",
@@ -251,7 +251,7 @@ function AnswerText({ question, answer, ...citing }: Citing & Asked) {
       )}
       {state === "streaming" && sentences.length === 0 && (
         <p className="text-soft motion-safe:animate-pulse">
-          {trace ? "Reading the passages found" : "Searching the filings"}
+          {trace ? "Reading the passages found" : "Searching the documents"}
         </p>
       )}
       {state === "stopped" && <p className="mt-3 text-soft">Stopped.</p>}
@@ -364,7 +364,7 @@ function Found({ question, trace, ms }: { question: string; trace: Trace; ms: An
         <table className="w-full border-collapse text-left [&_td]:py-1 [&_td]:pr-4">
           <thead className="align-bottom text-soft">
             <tr>
-              <th className="font-normal">Filing</th>
+              <th className="font-normal">Document</th>
               <th className="w-12 font-normal">Page</th>
               <th className="w-20 font-normal">Rank by meaning</th>
               <th className="w-18 font-normal">Rank by words</th>

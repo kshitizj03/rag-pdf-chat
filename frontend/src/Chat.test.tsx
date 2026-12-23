@@ -17,7 +17,7 @@ const ask = vi.mocked(api.ask);
 const pageImage = vi.mocked(api.pageImage);
 const boxes = vi.mocked(api.boxes);
 
-const FILING: api.Document = {
+const DOCUMENT: api.Document = {
   id: "d1",
   filename: "3M_2018_10K.pdf",
   size_bytes: 1000,
@@ -127,7 +127,7 @@ afterEach(() => {
 });
 
 test("the text appears while it streams, and is announced once per sentence", async () => {
-  await open(FILING);
+  await open(DOCUMENT);
   const send = script();
   await put("What was the capex?");
   answer().getByRole("heading", { name: "What was the capex?" });
@@ -142,7 +142,7 @@ test("the text appears while it streams, and is announced once per sentence", as
 });
 
 test("a citation has a name, and opens its page with the words highlighted", async () => {
-  await open(FILING);
+  await open(DOCUMENT);
   const send = script();
   await put("Capex?");
   await send(TRACE, token("It was $1,577 million"), cite());
@@ -159,7 +159,7 @@ test("a citation has a name, and opens its page with the words highlighted", asy
 });
 
 test("every problem has words", async () => {
-  await open(FILING);
+  await open(DOCUMENT);
   const send = script();
   await put("Capex?");
   await send(
@@ -188,7 +188,7 @@ test("every problem has words", async () => {
 });
 
 test("a citation of a passage that doesn't exist can't be opened", async () => {
-  await open(FILING);
+  await open(DOCUMENT);
   const send = script();
   await put("Capex?");
   await send(
@@ -204,7 +204,7 @@ test("a citation of a passage that doesn't exist can't be opened", async () => {
 test("an answer, a quote and a file name are shown as text", async () => {
   const html = "<img src=x onerror=alert(1)>";
   const link = "[click](http://example.com)";
-  await open({ ...FILING, filename: html });
+  await open({ ...DOCUMENT, filename: html });
   const send = script();
   await put(html);
   await send(TRACE, token(`${html} ${link}`), cite({ filename: html, pieces: [html, link] }));
@@ -217,7 +217,7 @@ test("an answer, a quote and a file name are shown as text", async () => {
 });
 
 test("Stop ends the stream, keeps the text, and another question can be asked", async () => {
-  await open(FILING);
+  await open(DOCUMENT);
   const send = script();
   await put("Capex?");
   await send(TRACE, token("It was"));
@@ -237,7 +237,7 @@ test("Stop ends the stream, keeps the text, and another question can be asked", 
 });
 
 test("Stop works on a question that never gets an answer, and what comes late is dropped", async () => {
-  await open(FILING);
+  await open(DOCUMENT);
   let late = () => {};
   ask.mockImplementationOnce(async function* () {
     await new Promise<void>((resolve) => {
@@ -256,7 +256,7 @@ test("Stop works on a question that never gets an answer, and what comes late is
 });
 
 test("a follow-up sends the last 3 turns", async () => {
-  await open(FILING);
+  await open(DOCUMENT);
   for (const n of [1, 2, 3, 4]) {
     const send = script();
     await put(`Question ${n}`);
@@ -271,7 +271,7 @@ test("a follow-up sends the last 3 turns", async () => {
 });
 
 test("a refused question stays in the box, with the server's message", async () => {
-  await open(FILING);
+  await open(DOCUMENT);
   refuse(new api.ApiError(429, "You have asked 20 questions today. Come back tomorrow."));
   await put("Capex?");
   expect(screen.getByRole("alert").textContent).toBe(
@@ -287,7 +287,7 @@ test("a refused question stays in the box, with the server's message", async () 
 });
 
 test("a refused question doesn't announce the answer before it again", async () => {
-  await open(FILING);
+  await open(DOCUMENT);
   const send = script();
   await put("Capex?");
   await send(token("It was 1."), end(), token(" Then"));
@@ -301,17 +301,17 @@ test("a refused question doesn't announce the answer before it again", async () 
 });
 
 test("one short text announces the search, a stop, and a sentence that isn't checked", async () => {
-  await open(FILING);
+  await open(DOCUMENT);
   let send = script();
   await put("One?");
-  expect(status()).toBe("Searching the filings.");
+  expect(status()).toBe("Searching the documents.");
   await send(TRACE, token("It was 1."), end());
   fireEvent.click(button("Stop"));
   expect(status()).toBe("Stopped.");
 
   send = script();
   await put("Two?");
-  expect(status()).toBe("Searching the filings.");
+  expect(status()).toBe("Searching the documents.");
   await send(token("It was"));
   fireEvent.click(button("Stop"));
   expect(status()).toBe("Stopped. The last sentence is not checked.");
@@ -328,7 +328,7 @@ test("one short text announces the search, a stop, and a sentence that isn't che
 });
 
 test("a complete answer opens its first found source, and leaves the focus", async () => {
-  await open(FILING);
+  await open(DOCUMENT);
   const send = script();
   await put("Capex?");
   box().focus();
@@ -362,7 +362,7 @@ test("a complete answer opens its first found source, and leaves the focus", asy
 
 test("no source opens by itself on a small screen", async () => {
   screenSize.wide = false;
-  await open(FILING);
+  await open(DOCUMENT);
   const send = script();
   await put("Capex?");
   await send(token("One"), cite(), end(), DONE);
@@ -370,7 +370,7 @@ test("no source opens by itself on a small screen", async () => {
 });
 
 test("no source opens by itself after Stop, an error, a declined answer or a lost quote", async () => {
-  await open(FILING);
+  await open(DOCUMENT);
   let send = script();
   await put("One?");
   await send(token("One"), cite(), end());
@@ -390,7 +390,7 @@ test("no source opens by itself after Stop, an error, a declined answer or a los
 });
 
 test("the source panel stays as the reader left it while the answer ran", async () => {
-  await open(FILING);
+  await open(DOCUMENT);
   let send = script();
   await put("One?");
   await send(token("One"), cite(), cite({ number: 2, page: 60 }));
@@ -418,9 +418,9 @@ test("the source panel stays as the reader left it while the answer ran", async 
   source().getByRole("heading", { name: "Page 80" });
 });
 
-test("a filing that is gone leaves the list", async () => {
-  await open(FILING, { ...FILING, id: "d2", filename: "gone.pdf" });
-  listDocuments.mockResolvedValue([FILING]);
+test("a document that is gone leaves the list", async () => {
+  await open(DOCUMENT, { ...DOCUMENT, id: "d2", filename: "gone.pdf" });
+  listDocuments.mockResolvedValue([DOCUMENT]);
   refuse(new api.ApiError(404, "No such document."));
   await put("Capex?");
   expect(screen.getByRole("alert").textContent).toMatch(/no longer available/);
@@ -432,18 +432,18 @@ test("a filing that is gone leaves the list", async () => {
   expect(ask.mock.calls[1][0].documentIds).toEqual(["d1"]);
 });
 
-test("the only filing being gone doesn't lose the question", async () => {
-  await open(FILING);
+test("the only document being gone doesn't lose the question", async () => {
+  await open(DOCUMENT);
   listDocuments.mockResolvedValue([]);
   refuse(new api.ApiError(404, "No such document."));
   await put("Capex?");
   screen.getByRole("alert");
-  screen.getByText("There is no filing to search. Upload a PDF first.");
+  screen.getByText("There is no document to search. Upload a PDF first.");
   expect(box().value).toBe("Capex?");
 });
 
 test("an answer that breaks off keeps its text and says why", async () => {
-  await open(FILING);
+  await open(DOCUMENT);
   const send = script();
   await put("Capex?");
   await send(TRACE, token("It was"), {
@@ -458,12 +458,12 @@ test("an answer that breaks off keeps its text and says why", async () => {
   button("Ask");
 });
 
-test("only ticked filings that are ready are searched, and there has to be one", async () => {
+test("only ticked documents that are ready are searched, and there has to be one", async () => {
   await open(
-    FILING,
-    { ...FILING, id: "d2", filename: "two.pdf" },
+    DOCUMENT,
+    { ...DOCUMENT, id: "d2", filename: "two.pdf" },
     {
-      ...FILING,
+      ...DOCUMENT,
       id: "d3",
       filename: "three.pdf",
       status: "processing",
@@ -474,15 +474,15 @@ test("only ticked filings that are ready are searched, and there has to be one",
   await put("Capex?");
   expect(ask.mock.calls[0][0].documentIds).toEqual(["d1"]);
   fireEvent.click(button("Stop"));
-  fireEvent.click(screen.getByRole("checkbox", { name: FILING.filename }));
-  screen.getByText("Tick a filing to search it.");
+  fireEvent.click(screen.getByRole("checkbox", { name: DOCUMENT.filename }));
+  screen.getByText("Tick a document to search it.");
   await put("Again?");
   expect(ask).toHaveBeenCalledOnce();
   expect(box().value).toBe("Again?");
 });
 
 test("Enter asks, and Shift with Enter or an unfinished word doesn't", async () => {
-  await open(FILING);
+  await open(DOCUMENT);
   script();
   fireEvent.change(box(), { target: { value: "Capex?" } });
   fireEvent.keyDown(box(), { key: "Enter", shiftKey: true });
@@ -494,7 +494,7 @@ test("Enter asks, and Shift with Enter or an unfinished word doesn't", async () 
 });
 
 test("How this was found lists the passages, their ranks and the times", async () => {
-  await open(FILING);
+  await open(DOCUMENT);
   const send = script();
   await put("And in 2018?");
   await send(TRACE, token("It was 1."), end(), DONE);
@@ -508,7 +508,7 @@ test("How this was found lists the passages, their ranks and the times", async (
     .getAllByRole("row", { hidden: true })
     .map((row) => [...row.children].map((cell) => cell.textContent));
   expect(rows).toEqual([
-    ["Filing", "Page", "Rank by meaning", "Rank by words"],
+    ["Document", "Page", "Rank by meaning", "Rank by words"],
     ["3M_2018_10K.pdf", "39", "3", "1"],
     ["3M_2018_10K.pdf", "60", "7", "not in top 30"],
   ]);
@@ -517,7 +517,7 @@ test("How this was found lists the passages, their ranks and the times", async (
 });
 
 test("a question searched as it was asked isn't repeated", async () => {
-  await open(FILING);
+  await open(DOCUMENT);
   const send = script();
   await put(" What was 3M's capex in 2018? ");
   await send(TRACE);
@@ -525,21 +525,23 @@ test("a question searched as it was asked isn't repeated", async () => {
 });
 
 test("under every answer it says what the check proves", async () => {
-  await open(FILING);
+  await open(DOCUMENT);
   const send = script();
   await put("Capex?");
   await send(TRACE, token("The documents don't say."), end(), { ...DONE, declined: true });
   answer().getByText("Quotes are checked word for word. Whether they support the claim is not.");
 });
 
-test("the progress of the first filing is shown where the answers will be", async () => {
-  await open({ ...FILING, status: "processing", pages_done: 41 });
+test("the progress of the first document is shown where the answers will be", async () => {
+  await open({ ...DOCUMENT, status: "processing", pages_done: 41 });
   screen.getByText("3M_2018_10K.pdf is being read: page 41 of 160.");
-  screen.getByText("You can ask as soon as a filing has been read.");
+  screen.getByText("You can ask as soon as a document has been read.");
 });
 
-test("without a filing the screen explains itself, and there is nothing to ask", async () => {
+test("without a document the screen explains itself, and there is nothing to ask", async () => {
   await open();
   screen.getByRole("heading", { name: "Ask a filing, then check the answer on its page" });
+  screen.getByText(/^Upload an annual report, or any PDF with text, and ask about it\./);
+  screen.getByRole("heading", { name: "Documents" });
   expect(screen.queryByRole("textbox")).toBeNull();
 });

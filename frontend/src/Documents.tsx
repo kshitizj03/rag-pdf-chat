@@ -195,9 +195,9 @@ export function Documents(props: Props) {
   ]);
 
   return (
-    <section aria-labelledby="filings" className="flex flex-col gap-5">
-      <h2 id="filings" ref={heading} tabIndex={-1} className="font-display text-lg font-medium">
-        Filings
+    <section aria-labelledby="documents" className="flex flex-col gap-5">
+      <h2 id="documents" ref={heading} tabIndex={-1} className="font-display text-lg font-medium">
+        Documents
       </h2>
 
       {documents === null && !listError && <p>Loading...</p>}

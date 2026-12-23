@@ -124,7 +124,7 @@ test("the page still opens if asking for the places fails, and they can be asked
   expect(screen.queryByText("The highlights couldn't be loaded.")).toBeNull();
 });
 
-test("a page kept by the browser goes when its filing is gone", async () => {
+test("a page kept by the browser goes when its document is gone", async () => {
   let answer = (_: Error) => {};
   boxes.mockReturnValue(
     new Promise((_, reject) => {
@@ -141,7 +141,7 @@ test("a page kept by the browser goes when its filing is gone", async () => {
   expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
 });
 
-test("an image that comes after its filing was found to be gone isn't shown", async () => {
+test("an image that comes after its document was found to be gone isn't shown", async () => {
   let late = (_: string) => {};
   pageImage.mockReturnValue(
     new Promise((resolve) => {
@@ -237,7 +237,7 @@ test("a quote that wasn't found opens the page, without looking for it again", a
   expect(pageImage.mock.lastCall?.[2]?.cache).not.toBe("no-cache");
   boxes.mockClear();
   await click(3);
-  // nothing else would notice that the filing is gone
+  // nothing else would notice that the document is gone
   expect(pageImage.mock.lastCall?.[2]?.cache).toBe("no-cache");
   expect(image()).not.toBeNull();
   expect(boxes).not.toHaveBeenCalled();

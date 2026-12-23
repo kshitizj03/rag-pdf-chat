@@ -123,13 +123,13 @@ test("ready documents are ticked at first, others can't be", async () => {
 test("announcements aren't silenced by a closed drawer", async () => {
   screenSize.wide = false;
   await open(READY);
-  expect(document.getElementById("filings-panel")?.contains(screen.getByRole("status"))).toBe(
+  expect(document.getElementById("documents-panel")?.contains(screen.getByRole("status"))).toBe(
     false,
   );
 });
 
 const chat = () => within(screen.getByRole("main"));
-const drawer = () => document.getElementById("filings-panel") as HTMLElement;
+const drawer = () => document.getElementById("documents-panel") as HTMLElement;
 const showDrawer = () =>
   fireEvent(drawer(), Object.assign(new Event("toggle"), { newState: "open" }));
 
@@ -154,7 +154,7 @@ test("with the drawer closed, the chat shows an upload, its reading and how it e
   expect(chat().queryByText(/page 41/)).toBeNull();
 });
 
-test("the progress of the only filing isn't shown twice", async () => {
+test("the progress of the only document isn't shown twice", async () => {
   screenSize.wide = false;
   await open(PROCESSING);
   expect(chat().getAllByText(/page 41 of 120/)).toHaveLength(1);
@@ -205,7 +205,7 @@ test("the drawer closes when the focus leaves it, but not for its own button", a
   showDrawer();
   leave(drawer().querySelector("button")); // to another control in it
   leave(null); // to another window, such as the file picker
-  leave(button("Filings")); // whose click closes it
+  leave(button("Documents")); // whose click closes it
   expect(hide).not.toHaveBeenCalled();
   leave(screen.getByRole("textbox"));
   expect(hide).toHaveBeenCalledOnce();
@@ -433,7 +433,7 @@ test("a deleted document disappears at once, and the focus goes to the heading",
   await wait();
   expect(screen.queryByText(READY.filename)).toBeNull();
   expect(announced()).toBe(`Deleted ${READY.filename}`);
-  expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Filings" }));
+  expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Documents" }));
 });
 
 test("a deletion doesn't take the focus from somewhere else", async () => {
